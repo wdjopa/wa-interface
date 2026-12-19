@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connecter WhatsApp · wa-interface</title>
+<style>
+  :root { --bg:#f4f5f2; --card:#fff; --ink:#1b1f1d; --muted:#626a66; --line:#e2e5e1; --accent:#128c56; --accent-ink:#fff; --warn:#a4470d; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--ink);
+         font:15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; padding:24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; width:min(440px,100%); padding:28px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .label { color:var(--muted); margin:0 0 20px; }
+  .qr { display:grid; place-items:center; aspect-ratio:1; background:#fafbf9; border:1px solid var(--line); border-radius:10px; margin-bottom:16px; padding:16px; text-align:center; }
+  .qr img { width:86%; image-rendering:pixelated; }
+  ol { padding-left:20px; margin:0 0 16px; color:var(--muted); }
+  ol b { color:var(--ink); font-weight:600; }
+  .tabs { display:flex; gap:8px; margin-bottom:16px; }
+  .tabs button { flex:1; padding:8px; border:1px solid var(--line); background:#fff; border-radius:8px; cursor:pointer; font:inherit; }
+  .tabs button[aria-selected=true] { border-color:var(--ink); font-weight:600; }
+  input { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; margin-bottom:10px; }
+  .btn { width:100%; padding:10px; border:0; border-radius:8px; background:var(--accent); color:var(--accent-ink); font:inherit; font-weight:600; cursor:pointer; }
+  .btn:disabled { opacity:.6; cursor:wait; }
+  .code { font:600 30px/1 ui-monospace, Menlo, monospace; letter-spacing:4px; text-align:center; padding:18px; background:#fafbf9; border:1px dashed var(--line); border-radius:10px; margin:12px 0; }
+  .ok { text-align:center; padding:20px 0; }
+  .ok .mark { width:56px; height:56px; border-radius:50%; background:var(--accent); color:#fff; display:grid; place-items:center; font-size:28px; margin:0 auto 12px; }
+  .err { color:var(--warn); }
+  .small { font-size:13px; color:var(--muted); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>Connecter un numéro WhatsApp</h1>
+  <p class="label" id="label">Chargement…</p>
+
+  <section id="pairing" hidden>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-tab="qr">QR code</button>
+      <button role="tab" aria-selected="false" data-tab="code">Code par téléphone</button>
+    </div>
+
+    <div id="tab-qr">
+      <div class="qr" id="qr"><span class="small">Génération du QR code…</span></div>
+      <ol>
+        <li>Ouvrez <b>WhatsApp</b> sur le téléphone</li>
+        <li><b>Paramètres</b> › <b>Appareils connectés</b> › <b>Connecter un appareil</b></li>
+        <li>Scannez ce QR code</li>
+      </ol>
+    </div>
+
+    <div id="tab-code" hidden>
+      <p class="small">Si vous ne pouvez pas scanner (vous êtes sur le téléphone lui-même), entrez le numéro du téléphone à connecter, au format international.</p>
+      <form id="codeForm">
+        <input id="phone" type="tel" placeholder="+237 6 99 00 00 00" autocomplete="tel" required>
+        <button class="btn" id="codeBtn">Obtenir un code</button>
+      </form>
+      <div id="codeOut" hidden>
+        <div class="code" id="code"></div>
+        <ol>
+          <li>Sur le téléphone : <b>Appareils connectés</b> › <b>Connecter un appareil</b></li>
+          <li>Touchez <b>Connecter avec le numéro de téléphone</b></li>
+          <li>Tapez le code ci-dessus</li>
+        </ol>
+      </div>
+      <p class="err" id="codeErr" hidden></p>
+    </div>
+    <p class="small" id="expires"></p>
+  </section>
+
+  <section id="done" class="ok" hidden>
+    <div class="mark">✓</div>
+    <h1>Connecté</h1>
+    <p class="label" id="doneText">Ce numéro est maintenant relié. Vous pouvez fermer cette page.</p>
+  </section>
+
+  <section id="failed" hidden>
+    <p class="err" id="failedText"></p>
+    <button class="btn" id="retry">Recommencer</button>
+  </section>
+</main>
+<script>
+const token = location.pathname.split('/').filter(Boolean).pop();
+const $ = id => document.getElementById(id);
+let lastQR = '', timer = null;
+
+function show(section) {
+  for (const s of ['pairing', 'done', 'failed']) $(s).hidden = s !== section;
+}
+
+async function call(path, method = 'GET', body) {
+  const r = await fetch(`/pair/${token}${path}`, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error?.message || `Erreur ${r.status}`);
+  return data;
+}
+
+function render(st) {
+  $('label').textContent = st.label ? `Numéro : ${st.label}` : 'Nouveau numéro';
+  if (st.status === 'connected') {
+    show('done');
+    if (st.phone) $('doneText').textContent = `+${st.phone} est maintenant relié. Vous pouvez fermer cette page.`;
+    clearInterval(timer);
+    return;
+  }
+  if (st.status === 'pairing') {
+    show('pairing');
+    if (st.qr_image && st.qr !== lastQR) {
+      lastQR = st.qr;
+      const img = new Image(); img.src = st.qr_image; img.alt = 'QR code WhatsApp';
+      $('qr').replaceChildren(img);
+    }
+    $('expires').textContent = `Lien valable jusqu'à ${new Date(st.expires_at).toLocaleTimeString()}.`;
+    return;
+  }
+  show('failed');
+  $('failedText').textContent = st.status_detail || 'Le QR code a expiré.';
+}
+
+async function start() {
+  try { render(await call('/start', 'POST')); }
+  catch (e) { show('failed'); $('failedText').textContent = e.message; $('retry').hidden = true; return; }
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    try { render(await call('/state')); } catch (e) { /* keep polling */ }
+  }, 2000);
+}
+
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-selected', x === b));
+  $('tab-qr').hidden = b.dataset.tab !== 'qr';
+  $('tab-code').hidden = b.dataset.tab !== 'code';
+});
+
+$('codeForm').onsubmit = async e => {
+  e.preventDefault();
+  $('codeBtn').disabled = true; $('codeErr').hidden = true;
+  try {
+    const { code } = await call('/code', 'POST', { phone: $('phone').value });
+    $('code').textContent = code.length === 8 ? code.slice(0, 4) + '-' + code.slice(4) : code;
+    $('codeOut').hidden = false;
+  } catch (err) { $('codeErr').textContent = err.message; $('codeErr').hidden = false; }
+  $('codeBtn').disabled = false;
+};
+$('retry').onclick = () => { lastQR = ''; start(); };
+start();
+</script>
+</body>
+</html>

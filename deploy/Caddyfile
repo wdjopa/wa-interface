@@ -1,0 +1,14 @@
+{$WAI_DOMAIN} {
+	encode gzip
+	reverse_proxy app:8080 {
+		# long-polling on /v1/events and large media uploads
+		transport http {
+			read_timeout 120s
+			write_timeout 120s
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

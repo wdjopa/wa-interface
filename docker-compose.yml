@@ -1,0 +1,50 @@
+# wa-interface on a VPS: Postgres + the Go service + Caddy (automatic HTTPS).
+# 1. cp .env.example .env and fill it   2. docker compose up -d --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: wai
+      POSTGRES_USER: wai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wai -d wai"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      WAI_DATABASE_URL: postgres://wai:${POSTGRES_PASSWORD}@postgres:5432/wai?sslmode=disable
+      WAI_LISTEN: ":8080"
+      WAI_PUBLIC_URL: https://${WAI_DOMAIN:?set WAI_DOMAIN in .env}
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      WAI_DOMAIN: ${WAI_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

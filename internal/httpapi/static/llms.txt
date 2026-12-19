@@ -1,0 +1,127 @@
+# wa-interface
+
+> Multi-number WhatsApp gateway. Each team member links their WhatsApp number (as a "linked device"), then tools and AI agents use it through API keys, webhooks, event polling or MCP.
+
+Base URL: {{PUBLIC_URL}}
+Auth: `Authorization: Bearer <api key>` (keys start with `wai_`). Also accepted: `X-API-Key: <key>`.
+Machine-readable spec: {{PUBLIC_URL}}/openapi.yaml
+MCP endpoint (streamable HTTP, same bearer key): {{PUBLIC_URL}}/mcp
+
+## Quickstart for an AI agent
+
+1. Get an account (you need an invite code from an administrator):
+   POST /v1/signup {"name": "Sales agent", "kind": "agent", "invite_code": "inv_..."}
+   → returns `api_key.key`. Store it: it is shown once.
+2. Add a WhatsApp number:
+   POST /v1/numbers {"label": "Alice - sales"}
+   → returns `number.id` (num_...) and `pairing.pair_url`.
+   Give `pair_url` to the phone's owner. They open it on a computer and scan the QR code with WhatsApp
+   (Settings > Linked devices > Link a device), or type a code shown on that page. A human must do this once per number.
+3. Wait until GET /v1/numbers/{id} shows `"status": "connected"` (or receive the `number.connected` event).
+4. Receive messages: either
+   - register a webhook: POST /v1/webhooks {"url": "https://you.example.com/hook", "events": ["message.*"]}, or
+   - poll: GET /v1/events?after=<last seq>&wait=25 (long-poll up to 30 s; pass `next_after` back as `after`).
+5. Reply: POST /v1/numbers/{id}/messages {"to": "+237699000000", "text": "Hello", "reply_to": "<message id>"}
+
+## Concepts
+
+- Account: a person or an agent. Owns numbers, API keys and webhooks.
+- Number (num_...): one WhatsApp number. Status: pending, pairing, connected, disconnected (auto-reconnecting), logged_out (unlinked from the phone: pair again), banned, error.
+- API key: scopes `read` (list/read), `send` (send messages, typing, read receipts), `manage` (numbers, keys, webhooks). A key can be limited to some numbers (`number_ids`).
+- Chat id: `<phone>@s.whatsapp.net` for people, `<id>@g.us` for groups. Wherever a chat or recipient is expected you can also pass a phone number in international format.
+- Messages are stored from the moment a number is connected (no older history).
+
+## Endpoints
+
+Account
+- GET /v1/me
+- GET /v1/keys · POST /v1/keys {name, scopes?, number_ids?} · DELETE /v1/keys/{id}
+
+Numbers
+- GET /v1/numbers · POST /v1/numbers {label, rate_per_minute?}
+- GET /v1/numbers/{id} · PATCH /v1/numbers/{id} {label?, rate_per_minute?} · DELETE /v1/numbers/{id}
+- POST /v1/numbers/{id}/pair → new pair_url · GET /v1/numbers/{id}/qr → {status, qr, qr_image}
+- POST /v1/numbers/{id}/pair-code {phone} → {code} (type it on the phone instead of scanning)
+- POST /v1/numbers/{id}/logout · POST /v1/numbers/{id}/reconnect
+- POST /v1/numbers/{id}/check {phones: [...]} → which numbers have WhatsApp
+
+Messaging
+- POST /v1/numbers/{id}/messages — body:
+  - text: {"to", "text", "reply_to"?}
+  - media: {"to", "text"? (caption), "media": {"url" | "base64", "type"?: image|video|audio|document|sticker, "mime_type"?, "file_name"?, "voice"?}}
+  - location: {"to", "location": {"latitude", "longitude", "name"?, "address"?}}
+  - reaction: {"to", "reaction": {"message_id", "emoji"}} (empty emoji removes it)
+- GET /v1/numbers/{id}/messages?chat=&limit=&before=&after= (newest first; RFC 3339 times)
+- GET /v1/numbers/{id}/messages/{message_id} · GET /v1/numbers/{id}/messages/{message_id}/media (file bytes)
+- GET /v1/numbers/{id}/chats?unread=true&limit=&offset=
+- POST /v1/numbers/{id}/chats/{chat}/read → blue ticks for unread messages
+- POST /v1/numbers/{id}/chats/{chat}/typing {"state": "typing" | "recording" | "paused"}
+- GET /v1/numbers/{id}/contacts
+
+Webhooks and events
+- GET /v1/webhooks · POST /v1/webhooks {url, events?, number_id?, description?} → returns `secret` once
+- PATCH /v1/webhooks/{id} {url?, events?, active?, number_id?} · DELETE /v1/webhooks/{id}
+- POST /v1/webhooks/{id}/test · POST /v1/webhooks/{id}/rotate-secret
+- GET /v1/webhooks/{id}/deliveries · POST /v1/webhooks/{id}/deliveries/{delivery_id}/retry
+- GET /v1/events?after=&types=message.received,number.*&number_id=&limit=&wait=
+
+Admin (admin key only)
+- GET /v1/admin/accounts · DELETE /v1/admin/accounts/{id}
+- GET /v1/admin/invites · POST /v1/admin/invites {note?, max_uses?, expires_in_hours?} → {code} · DELETE /v1/admin/invites/{id}
+- GET /v1/numbers?all=true lists every account's numbers.
+- POST /v1/webhooks {"all_accounts": true, ...} receives events of every account (e.g. a central CRM).
+
+## Event types
+
+message.received, message.sent (from the API or from the phone, see data.source), message.status (delivered/read/played),
+message.reaction, message.edited, message.deleted,
+number.paired, number.connected, number.disconnected, number.logged_out, number.banned, number.pairing_expired, number.pairing_failed,
+webhook.test. Subscribe with exact names or `*`, `message.*`, `number.*`.
+
+Event envelope (webhook body and items of GET /v1/events → `payload`):
+
+```json
+{
+  "id": "evt_...", "seq": 1042, "type": "message.received", "created_at": "2026-12-19T10:00:00Z",
+  "account_id": "acc_...",
+  "number": {"id": "num_...", "label": "Alice - sales", "phone": "237699000000"},
+  "data": {
+    "id": "3EB0C767D26A1D9F2F2B", "number_id": "num_...",
+    "chat": "237677000000@s.whatsapp.net", "chat_phone": "237677000000",
+    "from": "237677000000@s.whatsapp.net", "from_phone": "237677000000", "from_name": "Jean",
+    "from_me": false, "is_group": false, "type": "text", "text": "Bonjour, vous livrez à Douala ?",
+    "reply_to": null, "status": "received", "source": "whatsapp", "timestamp": "2026-12-19T10:00:00Z"
+  }
+}
+```
+
+Message `type`: text, image, video, audio, document, sticker, location, contact, poll, button_reply, list_reply.
+Media messages carry `media: {mime_type, size, file_name?, seconds?, voice?, url}`; GET `media.url` with your API key to download.
+`extra` holds type-specific details (location coordinates, vCards, poll options, link preview).
+Use `seq` to order events; deliveries may arrive out of order and more than once (deduplicate on `id`).
+
+## Webhook delivery and signature
+
+POST with JSON body and headers:
+- X-WAI-Event: event type · X-WAI-Event-Id: evt_... · X-WAI-Delivery-Id: dlv_...
+- X-WAI-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
+
+Answer any 2xx within 15 s. Otherwise it is retried (10 s, 30 s, 2 min, 10 min, 30 min, 1 h, 2 h, 4 h, 8 h).
+Verify (Node.js):
+
+```js
+const [t, v1] = header.split(',').map(p => p.split('=')[1]);
+const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+const ok = crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(expected)) && Math.abs(Date.now()/1000 - t) < 300;
+```
+
+## Errors
+
+JSON `{"error": {"code": "...", "message": "..."}}`. Codes: invalid_request (400), unauthorized (401), forbidden (403),
+not_found (404), number_not_connected / already_connected / not_pairing (409), not_on_whatsapp (422),
+rate_limited (429: each number sends at most rate_per_minute messages, default 20), upstream_error (502).
+
+## Good practice
+
+- This uses WhatsApp's multi-device protocol, not Meta's official Business API. Numbers that message many people who never wrote to them first get banned. Prefer replying to conversations.
+- Show "typing" before long replies, mark chats read when you have handled them.

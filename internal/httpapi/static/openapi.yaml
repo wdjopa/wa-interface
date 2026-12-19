@@ -1,0 +1,631 @@
+openapi: 3.1.0
+info:
+  title: wa-interface
+  version: "1.0"
+  description: |
+    Multi-number WhatsApp gateway with API keys, webhooks, event polling and an MCP endpoint.
+    Agent guide: {{PUBLIC_URL}}/llms.txt
+servers:
+  - url: "{{PUBLIC_URL}}"
+security:
+  - bearer: []
+tags:
+  - name: account
+  - name: numbers
+  - name: messages
+  - name: webhooks
+  - name: admin
+paths:
+  /v1/signup:
+    post:
+      tags: [account]
+      summary: Create an account with an invite code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, invite_code]
+              properties:
+                name: { type: string }
+                email: { type: string }
+                kind: { type: string, enum: [human, agent], default: human }
+                invite_code: { type: string }
+      responses:
+        "201":
+          description: Account and its first API key (key shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account: { $ref: "#/components/schemas/Account" }
+                  api_key: { $ref: "#/components/schemas/APIKeyWithSecret" }
+                  next_steps: { type: array, items: { type: string } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/me:
+    get:
+      tags: [account]
+      summary: Current account and key
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account: { $ref: "#/components/schemas/Account" }
+                  key: { $ref: "#/components/schemas/APIKey" }
+    patch:
+      tags: [account]
+      summary: Rename the account
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { name: { type: string } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Account" } } } }
+  /v1/keys:
+    get:
+      tags: [account]
+      summary: List API keys
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { keys: { type: array, items: { $ref: "#/components/schemas/APIKey" } } } }
+    post:
+      tags: [account]
+      summary: Create an API key (shown once)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                scopes: { type: array, items: { type: string, enum: [read, send, manage] } }
+                number_ids: { type: array, items: { type: string }, description: Limit the key to these numbers }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/APIKeyWithSecret" } } } }
+  /v1/keys/{id}:
+    delete:
+      tags: [account]
+      summary: Revoke an API key
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "204": { description: Revoked } }
+
+  /v1/numbers:
+    get:
+      tags: [numbers]
+      summary: List numbers
+      parameters:
+        - { name: all, in: query, schema: { type: boolean }, description: "Admin only: every account's numbers" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { numbers: { type: array, items: { $ref: "#/components/schemas/Number" } } } }
+    post:
+      tags: [numbers]
+      summary: Add a number and start pairing
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NumberInput" }
+      responses:
+        "201":
+          description: Created; open pairing.pair_url to link the phone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  number: { $ref: "#/components/schemas/Number" }
+                  pairing: { $ref: "#/components/schemas/Pairing" }
+  /v1/numbers/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [numbers]
+      summary: Get a number
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Number" } } } } }
+    patch:
+      tags: [numbers]
+      summary: Update label or rate limit
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/NumberInput" } } } }
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Number" } } } } }
+    delete:
+      tags: [numbers]
+      summary: Unlink and delete a number with its stored messages
+      responses: { "204": { description: Deleted } }
+  /v1/numbers/{id}/pair:
+    post:
+      tags: [numbers]
+      summary: (Re)start pairing; returns a new pair_url
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Pairing" } } } } }
+  /v1/numbers/{id}/qr:
+    get:
+      tags: [numbers]
+      summary: Current QR code while pairing
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  qr: { type: string }
+                  qr_image: { type: string, description: "data:image/png;base64,..." }
+                  phone: { type: [string, "null"] }
+  /v1/numbers/{id}/pair-code:
+    post:
+      tags: [numbers]
+      summary: Get a code to type on the phone instead of scanning the QR
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [phone], properties: { phone: { type: string } } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { code: { type: string } } } } } }
+  /v1/numbers/{id}/logout:
+    post:
+      tags: [numbers]
+      summary: Unlink the device from the phone
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Number" } } } } }
+  /v1/numbers/{id}/reconnect:
+    post:
+      tags: [numbers]
+      summary: Force a reconnection
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Number" } } } } }
+  /v1/numbers/{id}/check:
+    post:
+      tags: [numbers]
+      summary: Check which phone numbers have WhatsApp
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { phones: { type: array, items: { type: string } } } } } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        query: { type: string }
+                        on_whatsapp: { type: boolean }
+                        id: { type: [string, "null"] }
+                        business: { type: boolean }
+  /v1/numbers/{id}/contacts:
+    get:
+      tags: [messages]
+      summary: Contacts known to the number
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contacts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        phone: { type: [string, "null"] }
+                        name: { type: string }
+                        push_name: { type: string }
+                        business_name: { type: string }
+  /v1/numbers/{id}/chats:
+    get:
+      tags: [messages]
+      summary: Conversations, most recent first
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - { name: unread, in: query, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { chats: { type: array, items: { $ref: "#/components/schemas/Chat" } } } }
+  /v1/numbers/{id}/chats/{chat}/read:
+    post:
+      tags: [messages]
+      summary: Send read receipts for unread messages of a chat
+      parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/chat" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { marked_read: { type: integer } } } } } }
+  /v1/numbers/{id}/chats/{chat}/typing:
+    post:
+      tags: [messages]
+      summary: Show or hide the typing indicator
+      parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/chat" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { state: { type: string, enum: [typing, recording, paused] } } } } }
+      responses: { "204": { description: Done } }
+  /v1/numbers/{id}/messages:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [messages]
+      summary: Stored messages, newest first
+      parameters:
+        - { name: chat, in: query, schema: { type: string }, description: Chat id or phone }
+        - { name: before, in: query, schema: { type: string, format: date-time } }
+        - { name: after, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { messages: { type: array, items: { $ref: "#/components/schemas/Message" } } } }
+    post:
+      tags: [messages]
+      summary: Send a message
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SendRequest" }
+            examples:
+              text: { value: { to: "+237699000000", text: "Bonjour !" } }
+              image: { value: { to: "+237699000000", text: "Notre catalogue", media: { url: "https://example.com/catalogue.jpg" } } }
+              reaction: { value: { to: "237699000000@s.whatsapp.net", reaction: { message_id: "3EB0...", emoji: "👍" } } }
+      responses:
+        "201": { description: Sent, content: { application/json: { schema: { $ref: "#/components/schemas/Message" } } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/numbers/{id}/messages/{message_id}:
+    get:
+      tags: [messages]
+      summary: One message
+      parameters: [{ $ref: "#/components/parameters/id" }, { name: message_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Message" } } } } }
+  /v1/numbers/{id}/messages/{message_id}/media:
+    get:
+      tags: [messages]
+      summary: Download the media of a message
+      parameters: [{ $ref: "#/components/parameters/id" }, { name: message_id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: File bytes, content: { application/octet-stream: { schema: { type: string, format: binary } } } } }
+
+  /v1/webhooks:
+    get:
+      tags: [webhooks]
+      summary: List webhooks
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { webhooks: { type: array, items: { $ref: "#/components/schemas/Webhook" } } } }
+    post:
+      tags: [webhooks]
+      summary: Create a webhook (secret returned once)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WebhookInput" } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Webhook" } } } } }
+  /v1/webhooks/{id}:
+    parameters: [{ $ref: "#/components/parameters/id" }]
+    get:
+      tags: [webhooks]
+      summary: Get a webhook
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Webhook" } } } } }
+    patch:
+      tags: [webhooks]
+      summary: Update a webhook
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/WebhookInput" } } } }
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Webhook" } } } } }
+    delete:
+      tags: [webhooks]
+      summary: Delete a webhook
+      responses: { "204": { description: Deleted } }
+  /v1/webhooks/{id}/test:
+    post:
+      tags: [webhooks]
+      summary: Send a webhook.test event
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "200": { description: Queued, content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } } }
+  /v1/webhooks/{id}/rotate-secret:
+    post:
+      tags: [webhooks]
+      summary: Generate a new signing secret (returned once)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Webhook" } } } } }
+  /v1/webhooks/{id}/deliveries:
+    get:
+      tags: [webhooks]
+      summary: Recent delivery attempts
+      parameters: [{ $ref: "#/components/parameters/id" }, { name: limit, in: query, schema: { type: integer } }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { deliveries: { type: array, items: { $ref: "#/components/schemas/Delivery" } } } }
+  /v1/webhooks/{id}/deliveries/{delivery_id}/retry:
+    post:
+      tags: [webhooks]
+      summary: Re-send a delivery now
+      parameters: [{ $ref: "#/components/parameters/id" }, { name: delivery_id, in: path, required: true, schema: { type: string } }]
+      responses: { "204": { description: Queued } }
+  /v1/events:
+    get:
+      tags: [webhooks]
+      summary: Poll events after a cursor (optionally long-polling)
+      parameters:
+        - { name: after, in: query, schema: { type: integer, default: 0 }, description: Return events with seq greater than this }
+        - { name: types, in: query, schema: { type: string }, description: "Comma separated, e.g. message.received,number.*" }
+        - { name: number_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 500, default: 100 } }
+        - { name: wait, in: query, schema: { type: integer, maximum: 30 }, description: Seconds to wait for new events }
+        - { name: all, in: query, schema: { type: boolean }, description: "Admin only: all accounts" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        seq: { type: integer }
+                        account_id: { type: string }
+                        number_id: { type: [string, "null"] }
+                        type: { type: string }
+                        payload: { $ref: "#/components/schemas/Envelope" }
+                        created_at: { type: string, format: date-time }
+                  next_after: { type: integer }
+
+  /v1/admin/accounts:
+    get:
+      tags: [admin]
+      summary: List accounts
+      responses: { "200": { description: OK } }
+  /v1/admin/accounts/{id}:
+    delete:
+      tags: [admin]
+      summary: Delete an account, its numbers and data
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "204": { description: Deleted } }
+  /v1/admin/invites:
+    get:
+      tags: [admin]
+      summary: List invites
+      responses: { "200": { description: OK } }
+    post:
+      tags: [admin]
+      summary: Create an invite code (returned once)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+                max_uses: { type: integer, default: 1 }
+                expires_in_hours: { type: integer, description: "0 = never" }
+      responses: { "201": { description: Created } }
+  /v1/admin/invites/{id}:
+    delete:
+      tags: [admin]
+      summary: Delete an invite
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "204": { description: Deleted } }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: "API key (wai_...)" }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string } }
+    chat: { name: chat, in: path, required: true, schema: { type: string }, description: Chat id or phone number }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+  schemas:
+    Account:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string }
+        kind: { type: string, enum: [human, agent] }
+        is_admin: { type: boolean }
+        created_at: { type: string, format: date-time }
+    APIKey:
+      type: object
+      properties:
+        id: { type: string }
+        account_id: { type: string }
+        name: { type: string }
+        prefix: { type: string }
+        scopes: { type: array, items: { type: string } }
+        number_ids: { type: [array, "null"], items: { type: string } }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+    APIKeyWithSecret:
+      allOf:
+        - $ref: "#/components/schemas/APIKey"
+        - type: object
+          properties:
+            key: { type: string, description: The full key. Shown only once. }
+    NumberInput:
+      type: object
+      properties:
+        label: { type: string }
+        rate_per_minute: { type: integer, minimum: 1, maximum: 120 }
+    Number:
+      type: object
+      properties:
+        id: { type: string }
+        account_id: { type: string }
+        label: { type: string }
+        phone: { type: [string, "null"] }
+        push_name: { type: string }
+        status: { type: string, enum: [pending, pairing, connected, disconnected, logged_out, banned, error] }
+        status_detail: { type: string }
+        online: { type: boolean }
+        rate_per_minute: { type: integer }
+        created_at: { type: string, format: date-time }
+        connected_at: { type: string, format: date-time }
+    Pairing:
+      type: object
+      properties:
+        pair_url: { type: string }
+        expires_at: { type: string, format: date-time }
+        hint: { type: string }
+    Chat:
+      type: object
+      properties:
+        id: { type: string }
+        phone: { type: [string, "null"] }
+        name: { type: [string, "null"] }
+        is_group: { type: boolean }
+        last_message_at: { type: string, format: date-time }
+        last_message: { type: string }
+        unread_count: { type: integer }
+    Message:
+      type: object
+      properties:
+        id: { type: string }
+        number_id: { type: string }
+        chat: { type: string }
+        chat_phone: { type: [string, "null"] }
+        from: { type: [string, "null"] }
+        from_phone: { type: [string, "null"] }
+        from_name: { type: [string, "null"] }
+        from_me: { type: boolean }
+        is_group: { type: boolean }
+        type: { type: string, enum: [text, image, video, audio, document, sticker, location, contact, poll, button_reply, list_reply, reaction] }
+        text: { type: [string, "null"] }
+        media:
+          type: object
+          properties:
+            mime_type: { type: string }
+            file_name: { type: string }
+            size: { type: integer }
+            seconds: { type: integer }
+            voice: { type: boolean }
+            url: { type: string }
+        extra: { type: object }
+        reply_to: { type: [string, "null"] }
+        status: { type: string, enum: [received, read, sent, delivered, played] }
+        source: { type: string, enum: [whatsapp, phone, api] }
+        edited: { type: boolean }
+        deleted: { type: boolean }
+        timestamp: { type: string, format: date-time }
+    SendRequest:
+      type: object
+      required: [to]
+      properties:
+        to: { type: string, description: Phone in international format or chat id }
+        text: { type: string, description: Text, or caption with media }
+        reply_to: { type: string, description: Id of the message to quote }
+        media:
+          type: object
+          properties:
+            url: { type: string }
+            base64: { type: string }
+            type: { type: string, enum: [image, video, audio, document, sticker] }
+            mime_type: { type: string }
+            file_name: { type: string }
+            voice: { type: boolean }
+        location:
+          type: object
+          properties:
+            latitude: { type: number }
+            longitude: { type: number }
+            name: { type: string }
+            address: { type: string }
+        reaction:
+          type: object
+          properties:
+            message_id: { type: string }
+            emoji: { type: string }
+    WebhookInput:
+      type: object
+      properties:
+        url: { type: string }
+        events: { type: array, items: { type: string }, description: "Event types, or *, message.*, number.*" }
+        number_id: { type: string }
+        all_accounts: { type: boolean, description: Admin only }
+        active: { type: boolean }
+        description: { type: string }
+    Webhook:
+      type: object
+      properties:
+        id: { type: string }
+        account_id: { type: string }
+        number_id: { type: [string, "null"] }
+        all_accounts: { type: boolean }
+        url: { type: string }
+        secret: { type: string, description: Only on creation and rotation }
+        events: { type: array, items: { type: string } }
+        active: { type: boolean }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+    Delivery:
+      type: object
+      properties:
+        id: { type: string }
+        webhook_id: { type: string }
+        event_id: { type: string }
+        event_type: { type: string }
+        status: { type: string, enum: [pending, success, failed] }
+        attempts: { type: integer }
+        next_attempt_at: { type: string, format: date-time }
+        last_status: { type: [integer, "null"] }
+        last_error: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        delivered_at: { type: [string, "null"], format: date-time }
+    Envelope:
+      type: object
+      description: Body of webhook calls. Verify X-WAI-Signature = t=<unix>,v1=hex(HMAC-SHA256(secret, "<t>.<body>")).
+      properties:
+        id: { type: string }
+        seq: { type: integer }
+        type: { type: string }
+        created_at: { type: string, format: date-time }
+        account_id: { type: string }
+        number:
+          type: object
+          properties:
+            id: { type: string }
+            label: { type: string }
+            phone: { type: [string, "null"] }
+        data: { type: object }

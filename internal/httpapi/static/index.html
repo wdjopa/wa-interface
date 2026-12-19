@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>wa-interface</title>
+<style>
+  :root { --bg:#f4f5f2; --card:#fff; --ink:#1b1f1d; --muted:#626a66; --line:#e2e5e1; --accent:#128c56; --warn:#a4470d; --soft:#fafbf9; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { font-size:16px; margin:0; }
+  header .who { margin-left:auto; color:var(--muted); }
+  main { max-width:1080px; margin:0 auto; padding:24px; display:grid; gap:20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+  h2 { font-size:15px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 14px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px 6px; border-top:1px solid var(--line); vertical-align:middle; }
+  th { font-weight:600; color:var(--muted); font-size:12px; border-top:0; }
+  input, select { padding:8px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; }
+  button { padding:7px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.danger { color:var(--warn); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .row > input[type=text], .row > input[type=url], .row > input:not([type]) { flex:1; min-width:180px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; background:#eef0ec; }
+  .badge.connected { background:#dcf3e6; color:#0d6b41; }
+  .badge.pairing { background:#fff3d6; color:#7a5300; }
+  .badge.logged_out, .badge.banned, .badge.error { background:#fde4d6; color:var(--warn); }
+  .mono { font-family:ui-monospace, Menlo, monospace; font-size:12.5px; }
+  .secret { background:var(--soft); border:1px dashed var(--line); border-radius:8px; padding:10px 12px; word-break:break-all; margin-top:10px; }
+  .muted { color:var(--muted); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+  @media (max-width:820px) { .grid2 { grid-template-columns:1fr; } }
+  .login { max-width:420px; margin:60px auto; }
+  .login input { width:100%; margin-bottom:10px; }
+  #events { max-height:320px; overflow:auto; }
+  #events div { padding:6px 0; border-top:1px solid var(--line); }
+  pre { white-space:pre-wrap; margin:0; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header><h1>wa-interface</h1><span class="who" id="who"></span><button id="logoutBtn" hidden>Se déconnecter</button></header>
+
+<div id="login" class="login" hidden>
+  <section>
+    <h2>Connexion</h2>
+    <p class="sub">Collez votre clé API (<span class="mono">wai_…</span>).</p>
+    <form id="loginForm"><input id="keyInput" placeholder="wai_…" autocomplete="off" required><button class="primary">Entrer</button></form>
+    <p class="muted" id="loginErr"></p>
+  </section>
+  <section style="margin-top:16px">
+    <h2>Créer un compte</h2>
+    <p class="sub">Il faut un code d'invitation donné par l'administrateur.</p>
+    <form id="signupForm">
+      <input id="suName" placeholder="Votre nom" required>
+      <input id="suCode" placeholder="Code d'invitation" required>
+      <button class="primary">Créer mon compte</button>
+    </form>
+    <div id="signupOut"></div>
+  </section>
+</div>
+
+<main id="app" hidden>
+  <section>
+    <h2>Numéros WhatsApp</h2>
+    <p class="sub">Chaque numéro est relié comme « appareil connecté ». Envoyez le lien d'appairage à la personne qui a le téléphone.</p>
+    <form class="row" id="addNumber"><input id="numLabel" placeholder="Libellé (ex. Alice – ventes)" required><button class="primary">Ajouter un numéro</button>
+      <label class="muted" id="allWrap" hidden><input type="checkbox" id="showAll"> tous les comptes</label></form>
+    <div id="pairOut"></div>
+    <table><thead><tr><th>Libellé</th><th>Téléphone</th><th>Statut</th><th>ID</th><th></th></tr></thead><tbody id="numbers"></tbody></table>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>Webhooks</h2>
+      <p class="sub">URL appelée (POST signé) à chaque événement.</p>
+      <form id="addHook">
+        <div class="row"><input id="hookUrl" type="url" placeholder="https://mon-crm.example.com/webhooks/whatsapp" required></div>
+        <div class="row" style="margin-top:8px">
+          <select id="hookEvents"><option value="*">Tous les événements</option><option value="message.*">Messages seulement</option><option value="message.received">Messages reçus seulement</option><option value="number.*">État des numéros</option></select>
+          <select id="hookNumber"><option value="">Tous mes numéros</option></select>
+          <button class="primary">Ajouter</button>
+        </div>
+      </form>
+      <div id="hookOut"></div>
+      <table><tbody id="hooks"></tbody></table>
+    </section>
+
+    <section>
+      <h2>Clés API</h2>
+      <p class="sub">Une clé par outil (CRM, agent IA…), révocable à tout moment.</p>
+      <form class="row" id="addKey"><input id="keyName" placeholder="Nom (ex. CRM)" required>
+        <select id="keyScope"><option value="read,send,manage">Accès complet</option><option value="read,send">Lire + envoyer</option><option value="read">Lecture seule</option></select>
+        <button class="primary">Créer</button></form>
+      <div id="keyOut"></div>
+      <table><tbody id="keys"></tbody></table>
+    </section>
+  </div>
+
+  <section>
+    <h2>Brancher un outil ou un agent IA</h2>
+    <p class="sub">API REST : <span class="mono" id="apiBase"></span> · Serveur MCP : <span class="mono" id="mcpUrl"></span> · Doc pour agents : <a id="llms" target="_blank">llms.txt</a> · <a id="oapi" target="_blank">OpenAPI</a></p>
+    <pre class="mono secret" id="snippet"></pre>
+  </section>
+
+  <section>
+    <h2>Événements en direct</h2>
+    <p class="sub">Les derniers événements de vos numéros.</p>
+    <div id="events" class="mono"></div>
+  </section>
+
+  <section id="admin" hidden>
+    <h2>Administration</h2>
+    <p class="sub">Invitations pour créer des comptes (humains ou agents IA).</p>
+    <form class="row" id="addInvite"><input id="invNote" placeholder="Note (ex. équipe ventes)"><input id="invUses" type="number" min="1" value="10" style="width:90px" title="Nombre d'utilisations">
+      <input id="invHours" type="number" min="0" value="168" style="width:90px" title="Validité (heures, 0 = illimitée)"><button class="primary">Créer une invitation</button></form>
+    <div id="invOut"></div>
+    <table><tbody id="invites"></tbody></table>
+    <h2 style="margin-top:20px">Comptes</h2>
+    <table><tbody id="accounts"></tbody></table>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const base = location.origin;
+let KEY = localStorage.getItem('wai_key') || '';
+let me = null, numbersCache = [], cursor = 0;
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el[k] = v; else if (k === 'class') el.className = v; else el.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return el;
+}
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch(base + path, { method, headers: { Authorization: 'Bearer ' + KEY, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error?.message || 'Erreur ' + r.status);
+  return data;
+}
+
+function secretBox(target, title, value, note) {
+  $(target).replaceChildren(h('div', { class: 'secret' }, h('b', {}, title), h('div', { class: 'mono' }, value), note ? h('div', { class: 'muted' }, note) : null));
+}
+
+async function boot() {
+  if (!KEY) { $('login').hidden = false; return; }
+  try { me = await api('/v1/me'); }
+  catch { localStorage.removeItem('wai_key'); KEY = ''; $('login').hidden = false; return; }
+  $('login').hidden = true; $('app').hidden = false; $('logoutBtn').hidden = false;
+  $('who').textContent = `${me.account.name}${me.account.is_admin ? ' · admin' : ''} · clé ${me.key.prefix}…`;
+  $('apiBase').textContent = base + '/v1'; $('mcpUrl').textContent = base + '/mcp';
+  $('llms').href = base + '/llms.txt'; $('oapi').href = base + '/openapi.yaml';
+  $('snippet').textContent =
+`# Envoyer un message
+curl -X POST ${base}/v1/numbers/NUM_ID/messages \\
+  -H "Authorization: Bearer VOTRE_CLE" -H "Content-Type: application/json" \\
+  -d '{"to":"+237699000000","text":"Bonjour !"}'
+
+# Brancher Claude Code comme agent (MCP)
+claude mcp add --transport http wa-interface ${base}/mcp --header "Authorization: Bearer VOTRE_CLE"`;
+  if (me.account.is_admin) { $('admin').hidden = false; $('allWrap').hidden = false; loadAdmin(); }
+  await Promise.all([loadNumbers(), loadHooks(), loadKeys()]);
+  pollEvents();
+  setInterval(loadNumbers, 5000);
+}
+
+async function loadNumbers() {
+  const { numbers } = await api('/v1/numbers' + ($('showAll').checked ? '?all=true' : ''));
+  numbersCache = numbers;
+  $('numbers').replaceChildren(...numbers.map(n => h('tr', {},
+    h('td', {}, n.label || h('span', { class: 'muted' }, '(sans libellé)')),
+    h('td', { class: 'mono' }, n.phone ? '+' + n.phone : '—'),
+    h('td', {}, h('span', { class: 'badge ' + n.status, title: n.status_detail || '' }, n.status)),
+    h('td', { class: 'mono muted' }, n.id),
+    h('td', { class: 'row' },
+      n.status !== 'connected' ? h('button', { onclick: () => pair(n.id) }, 'Appairer') : null,
+      n.status === 'connected' ? h('button', { onclick: () => act(`/v1/numbers/${n.id}/logout`, 'POST', `Délier ${n.label} du téléphone ?`) }, 'Délier') : null,
+      h('button', { class: 'danger', onclick: () => act(`/v1/numbers/${n.id}`, 'DELETE', `Supprimer ${n.label} et tout son historique ?`) }, 'Supprimer')))));
+  const sel = $('hookNumber'), cur = sel.value;
+  sel.replaceChildren(h('option', { value: '' }, 'Tous mes numéros'), ...numbers.filter(n => n.account_id === me.account.id).map(n => h('option', { value: n.id }, n.label || n.id)));
+  sel.value = cur;
+}
+
+async function act(path, method, question) {
+  if (question && !confirm(question)) return;
+  try { await api(path, method); } catch (e) { alert(e.message); }
+  loadNumbers(); loadHooks(); loadKeys(); if (me.account.is_admin) loadAdmin();
+}
+
+function showPair(p) {
+  $('pairOut').replaceChildren(h('div', { class: 'secret' },
+    h('b', {}, "Lien d'appairage : "), h('a', { href: p.pair_url, target: '_blank' }, p.pair_url),
+    h('div', { class: 'muted' }, `Ouvrez-le sur un ordinateur et scannez le QR code avec le téléphone, ou envoyez-le à son propriétaire. Valable jusqu'à ${new Date(p.expires_at).toLocaleString()}.`)));
+}
+
+async function pair(id) {
+  try { showPair(await api(`/v1/numbers/${id}/pair`, 'POST')); loadNumbers(); } catch (e) { alert(e.message); }
+}
+
+$('addNumber').onsubmit = async e => {
+  e.preventDefault();
+  try { const r = await api('/v1/numbers', 'POST', { label: $('numLabel').value }); $('numLabel').value = ''; showPair(r.pairing); loadNumbers(); }
+  catch (err) { alert(err.message); }
+};
+$('showAll').onchange = loadNumbers;
+
+async function loadHooks() {
+  const { webhooks } = await api('/v1/webhooks');
+  $('hooks').replaceChildren(...webhooks.map(w => h('tr', {},
+    h('td', {}, h('div', { class: 'mono' }, w.url), h('div', { class: 'muted' }, w.events.join(', ') + (w.number_id ? ' · ' + w.number_id : '') + (w.active ? '' : ' · désactivé'))),
+    h('td', { class: 'row' },
+      h('button', { onclick: async () => { try { await api(`/v1/webhooks/${w.id}/test`, 'POST'); setTimeout(() => showDeliveries(w.id), 1500); } catch (e) { alert(e.message); } } }, 'Tester'),
+      h('button', { onclick: () => showDeliveries(w.id) }, 'Envois'),
+      h('button', { class: 'danger', onclick: () => act(`/v1/webhooks/${w.id}`, 'DELETE', 'Supprimer ce webhook ?') }, 'Supprimer')))));
+}
+
+async function showDeliveries(id) {
+  const { deliveries } = await api(`/v1/webhooks/${id}/deliveries?limit=10`);
+  $('hookOut').replaceChildren(h('div', { class: 'secret' }, h('b', {}, 'Derniers envois'),
+    ...deliveries.map(d => h('div', { class: 'mono' }, `${new Date(d.created_at).toLocaleTimeString()} ${d.event_type} → ${d.status}${d.last_status ? ' (HTTP ' + d.last_status + ')' : ''}${d.last_error ? ' · ' + d.last_error : ''}`)),
+    deliveries.length ? null : h('div', { class: 'muted' }, 'Aucun envoi pour le moment.')));
+}
+
+$('addHook').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const body = { url: $('hookUrl').value, events: [$('hookEvents').value] };
+    if ($('hookNumber').value) body.number_id = $('hookNumber').value;
+    const w = await api('/v1/webhooks', 'POST', body);
+    $('hookUrl').value = '';
+    secretBox('hookOut', 'Secret de signature (affiché une seule fois) : ', w.secret, 'Vérifiez l’en-tête X-WAI-Signature avec ce secret.');
+    loadHooks();
+  } catch (err) { alert(err.message); }
+};
+
+async function loadKeys() {
+  const { keys } = await api('/v1/keys');
+  $('keys').replaceChildren(...keys.filter(k => !k.revoked_at).map(k => h('tr', {},
+    h('td', {}, h('div', {}, k.name), h('div', { class: 'muted mono' }, k.prefix + '… · ' + k.scopes.join(', '))),
+    h('td', { class: 'muted' }, k.last_used_at ? 'utilisée ' + new Date(k.last_used_at).toLocaleDateString() : 'jamais utilisée'),
+    h('td', {}, k.id === me.key.id ? h('span', { class: 'muted' }, 'clé actuelle') : h('button', { class: 'danger', onclick: () => act(`/v1/keys/${k.id}`, 'DELETE', `Révoquer la clé ${k.name} ?`) }, 'Révoquer')))));
+}
+
+$('addKey').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const k = await api('/v1/keys', 'POST', { name: $('keyName').value, scopes: $('keyScope').value.split(',') });
+    $('keyName').value = '';
+    secretBox('keyOut', 'Nouvelle clé (affichée une seule fois) : ', k.key);
+    loadKeys();
+  } catch (err) { alert(err.message); }
+};
+
+async function pollEvents() {
+  for (;;) {
+    try {
+      const r = await api(`/v1/events?after=${cursor}&wait=25&limit=50`);
+      if (cursor === 0 && r.events.length === 50) { cursor = r.next_after; continue; }
+      cursor = r.next_after;
+      for (const ev of r.events) {
+        const p = ev.payload, d = p.data || {};
+        const who = p.number ? (p.number.label || p.number.id) : '';
+        const summary = d.text ? `« ${d.text} »` : (d.status || d.emoji || d.type || '');
+        $('events').prepend(h('div', {}, `${new Date(ev.created_at).toLocaleTimeString()}  ${ev.type}  ${who}  ${d.from_phone || d.chat_phone || ''} ${summary}`));
+      }
+      while ($('events').children.length > 100) $('events').lastChild.remove();
+    } catch { await new Promise(r => setTimeout(r, 5000)); }
+  }
+}
+
+async function loadAdmin() {
+  const [{ invites }, { accounts }] = await Promise.all([api('/v1/admin/invites'), api('/v1/admin/accounts')]);
+  $('invites').replaceChildren(...invites.map(i => h('tr', {},
+    h('td', {}, i.note || i.id), h('td', { class: 'muted' }, `${i.uses}/${i.max_uses} utilisations`),
+    h('td', { class: 'muted' }, i.expires_at ? 'expire ' + new Date(i.expires_at).toLocaleString() : 'sans expiration'),
+    h('td', {}, h('button', { class: 'danger', onclick: () => act(`/v1/admin/invites/${i.id}`, 'DELETE', 'Supprimer cette invitation ?') }, 'Supprimer')))));
+  $('accounts').replaceChildren(...accounts.map(a => h('tr', {},
+    h('td', {}, a.name), h('td', { class: 'muted' }, a.kind + (a.is_admin ? ' · admin' : '')), h('td', { class: 'muted' }, a.numbers + ' numéro(s)'),
+    h('td', { class: 'mono muted' }, a.id),
+    h('td', {}, a.id === me.account.id ? null : h('button', { class: 'danger', onclick: () => act(`/v1/admin/accounts/${a.id}`, 'DELETE', `Supprimer le compte ${a.name}, ses numéros et ses données ?`) }, 'Supprimer')))));
+}
+
+$('addInvite').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const inv = await api('/v1/admin/invites', 'POST', { note: $('invNote').value, max_uses: +$('invUses').value, expires_in_hours: +$('invHours').value });
+    secretBox('invOut', "Code d'invitation (affiché une seule fois) : ", inv.code, `À donner aux personnes ou agents qui créent un compte : POST ${base}/v1/signup ou cette page.`);
+    loadAdmin();
+  } catch (err) { alert(err.message); }
+};
+
+$('loginForm').onsubmit = e => { e.preventDefault(); KEY = $('keyInput').value.trim(); localStorage.setItem('wai_key', KEY); boot().catch(err => $('loginErr').textContent = err.message); };
+$('signupForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const r = await fetch(base + '/v1/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('suName').value, invite_code: $('suCode').value, kind: 'human' }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error?.message || 'Erreur');
+    secretBox('signupOut', 'Votre clé API (notez-la, elle ne sera plus affichée) : ', d.api_key.key);
+    $('keyInput').value = d.api_key.key;
+  } catch (err) { $('signupOut').textContent = err.message; }
+};
+$('logoutBtn').onclick = () => { localStorage.removeItem('wai_key'); location.reload(); };
+boot();
+</script>
+</body>
+</html>

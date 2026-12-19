@@ -1,0 +1,4 @@
+.env
+deploy/backups/
+/wa-interface
+.impeccable/
