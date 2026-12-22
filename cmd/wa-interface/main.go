@@ -68,6 +68,7 @@ func main() {
 	manager := wa.NewManager(wa.Options{DB: database, Bus: bus, Container: container, Log: log, WALog: wlog,
 		DeviceName: cfg.DeviceName, HTTP: mediaHTTP, PublicURL: cfg.PublicURL, MaxMediaBytes: cfg.MaxMediaBytes})
 	svc := app.New(database, manager, bus, cfg)
+	manager.Intercept = svc.InterceptMessage
 	if err := svc.BootstrapAdmin(ctx); err != nil {
 		log.Error("bootstrap admin", "err", err)
 		os.Exit(1)
@@ -105,13 +106,19 @@ func main() {
 }
 
 func janitor(ctx context.Context, d *db.DB, log *slog.Logger, days int) {
-	if days <= 0 {
-		return
-	}
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
-		if n, err := d.PruneEvents(ctx, time.Duration(days)*24*time.Hour); err != nil {
+		if n, err := d.PruneAuth(ctx); err != nil {
+			if ctx.Err() == nil {
+				log.Error("prune accounts", "err", err)
+			}
+		} else if n > 0 {
+			log.Info("removed abandoned accounts", "count", n)
+		}
+		if days <= 0 {
+			// events are kept forever
+		} else if n, err := d.PruneEvents(ctx, time.Duration(days)*24*time.Hour); err != nil {
 			if ctx.Err() == nil {
 				log.Error("prune events", "err", err)
 			}

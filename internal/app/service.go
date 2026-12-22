@@ -40,12 +40,15 @@ type Service struct {
 	Bus *events.Bus
 	Cfg *config.Config
 
-	signupMu    sync.Mutex
-	signupLimit map[string]*rate.Limiter
+	Google GoogleEndpoints
+	online func(numberID string) bool
+
+	limitMu sync.Mutex
+	limits  map[string]*rate.Limiter
 }
 
 func New(d *db.DB, m *wa.Manager, bus *events.Bus, cfg *config.Config) *Service {
-	return &Service{DB: d, WA: m, Bus: bus, Cfg: cfg, signupLimit: map[string]*rate.Limiter{}}
+	return &Service{DB: d, WA: m, Bus: bus, Cfg: cfg, Google: defaultGoogle, online: m.IsOnline, limits: map[string]*rate.Limiter{}}
 }
 
 // ---------- Principal & permissions ----------
@@ -79,7 +82,7 @@ func (p *Principal) canNumber(n *db.Number) bool {
 func (s *Service) Authenticate(ctx context.Context, raw string) (*Principal, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, Unauthorized("missing API key: send 'Authorization: Bearer <key>'")
+		return nil, Unauthorized("missing API key: send 'Authorization: Bearer <key>'. No key yet? Create an account with POST " + s.Cfg.PublicURL + "/v1/signup (guide: " + s.Cfg.PublicURL + "/llms.txt)")
 	}
 	k, a, err := s.DB.GetAPIKeyByHash(ctx, secure.Hash(raw))
 	if err != nil {
@@ -106,85 +109,25 @@ func (s *Service) BootstrapAdmin(ctx context.Context) error {
 
 // ---------- Signup & account ----------
 
-type SignupInput struct {
-	Name       string `json:"name"`
-	Email      string `json:"email,omitempty"`
-	Kind       string `json:"kind,omitempty"` // human | agent
-	InviteCode string `json:"invite_code"`
-}
-
 type KeyWithSecret struct {
 	*db.APIKey
 	Key string `json:"key"`
 }
 
-type SignupResult struct {
-	Account *db.Account    `json:"account"`
-	APIKey  *KeyWithSecret `json:"api_key"`
-	Next    []string       `json:"next_steps"`
-}
-
-func (s *Service) allowSignup(ip string) bool {
-	s.signupMu.Lock()
-	defer s.signupMu.Unlock()
-	l, ok := s.signupLimit[ip]
-	if !ok {
-		l = rate.NewLimiter(rate.Every(10*time.Minute), 10)
-		s.signupLimit[ip] = l
-	}
-	return l.Allow()
-}
-
-func (s *Service) Signup(ctx context.Context, ip string, in *SignupInput) (*SignupResult, error) {
-	if !s.allowSignup(ip) {
-		return nil, newErr(429, "rate_limited", "too many signups from this address, retry later")
-	}
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || len(in.Name) > 100 {
-		return nil, BadRequest("'name' is required (max 100 characters)")
-	}
-	if in.Kind == "" {
-		in.Kind = "human"
-	}
-	if in.Kind != "human" && in.Kind != "agent" {
-		return nil, BadRequest("'kind' must be 'human' or 'agent'")
-	}
-	code := strings.TrimSpace(in.InviteCode)
-	if code == "" {
-		return nil, Forbidden("'invite_code' is required: ask an administrator for one")
-	}
-	if !(s.Cfg.SignupCode != "" && secure.Equal(code, s.Cfg.SignupCode)) {
-		if err := s.DB.ConsumeInvite(ctx, secure.Hash(code)); err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				return nil, Forbidden("invalid, expired or used-up invite code")
-			}
-			return nil, err
-		}
-	}
-	acc := &db.Account{ID: secure.NewID("acc"), Name: in.Name, Kind: in.Kind}
-	if e := strings.TrimSpace(in.Email); e != "" {
-		acc.Email = &e
-	}
-	if err := s.DB.CreateAccount(ctx, acc); err != nil {
-		return nil, err
-	}
-	key, err := s.createKey(ctx, acc.ID, "default", AllScopes, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &SignupResult{Account: acc, APIKey: key, Next: []string{
-		"Store api_key.key now: it is shown only once.",
-		"POST /v1/numbers {\"label\":\"...\"} to add a WhatsApp number, then open the returned pairing.pair_url on a computer and scan the QR code with the phone (WhatsApp > Linked devices).",
-		"POST /v1/webhooks {\"url\":\"https://...\",\"events\":[\"message.*\"]} to receive messages, or poll GET /v1/events.",
-	}}, nil
-}
-
 type MeResult struct {
 	Account *db.Account `json:"account"`
 	Key     *db.APIKey  `json:"key"`
+	// Identities the owner can sign in with. Empty: nobody has claimed the account yet.
+	Identities []*db.Identity `json:"identities"`
 }
 
-func (s *Service) Me(p *Principal) *MeResult { return &MeResult{Account: p.Account, Key: p.Key} }
+func (s *Service) Me(ctx context.Context, p *Principal) (*MeResult, error) {
+	ids, err := s.DB.ListIdentities(ctx, p.Account.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &MeResult{Account: p.Account, Key: p.Key, Identities: ids}, nil
+}
 
 func (s *Service) UpdateMe(ctx context.Context, p *Principal, name string) (*db.Account, error) {
 	if err := p.need(ScopeManage); err != nil {
@@ -280,6 +223,8 @@ type NumberView struct {
 
 type Pairing struct {
 	PairURL   string    `json:"pair_url"`
+	QRURL     string    `json:"qr_url"`         // PNG of the current QR code (changes every ~20 s)
+	Code      string    `json:"code,omitempty"` // to type on the phone instead of scanning
 	ExpiresAt time.Time `json:"expires_at"`
 	Hint      string    `json:"hint"`
 }
@@ -339,6 +284,7 @@ func (s *Service) GetNumber(ctx context.Context, p *Principal, id string) (*Numb
 type NumberInput struct {
 	Label         *string `json:"label,omitempty"`
 	RatePerMinute *int    `json:"rate_per_minute,omitempty"`
+	Phone         string  `json:"phone,omitempty"` // creation only: also return a code to type on this phone
 }
 
 type CreateNumberResult struct {
@@ -363,12 +309,21 @@ func (s *Service) CreateNumber(ctx context.Context, p *Principal, in *NumberInpu
 		}
 		n.RatePerMinute = *in.RatePerMinute
 	}
+	if err := s.checkNumberQuota(ctx, p.Account); err != nil {
+		return nil, err
+	}
 	if err := s.DB.CreateNumber(ctx, n); err != nil {
 		return nil, err
 	}
 	pairing, err := s.startPairing(ctx, n)
 	if err != nil {
 		return nil, err
+	}
+	if in.Phone != "" {
+		if pairing.Code, err = s.pairCode(ctx, n, in.Phone); err != nil {
+			// The link still works: say why there is no code instead of failing.
+			pairing.Hint += " (No code for this phone: " + AsError(err).Message + ")"
+		}
 	}
 	n, _ = s.DB.GetNumber(ctx, n.ID)
 	return &CreateNumberResult{Number: s.view(n), Pairing: pairing}, nil
@@ -383,7 +338,7 @@ func (s *Service) startPairing(ctx context.Context, n *db.Number) (*Pairing, err
 	if err := s.DB.SetPairToken(ctx, n.ID, secure.Hash(token), exp); err != nil {
 		return nil, err
 	}
-	return &Pairing{PairURL: s.Cfg.PublicURL + "/pair/" + token, ExpiresAt: exp,
+	return &Pairing{PairURL: s.Cfg.PublicURL + "/pair/" + token, QRURL: s.Cfg.PublicURL + "/pair/" + token + "/qr.png", ExpiresAt: exp,
 		Hint: "Open pair_url on a computer and scan the QR code with the phone (WhatsApp > Settings > Linked devices > Link a device), or enter the phone number on that page to get a code to type instead. Anyone with this link can link a phone to this number record until it expires: share it only with the phone's owner."}, nil
 }
 
@@ -727,6 +682,13 @@ func (s *Service) CreateWebhook(ctx context.Context, p *Principal, in *WebhookIn
 	} else if p.Restricted() {
 		return nil, Forbidden("this API key is limited to specific numbers: set number_id")
 	}
+	if p.Account.Origin == "open" {
+		if hooks, err := s.DB.ListWebhooks(ctx, p.Account.ID); err != nil {
+			return nil, err
+		} else if len(hooks) >= maxOpenWebhooks {
+			return nil, Forbidden("this account already has %d webhooks (maximum)", maxOpenWebhooks)
+		}
+	}
 	if err := s.DB.CreateWebhook(ctx, w); err != nil {
 		return nil, err
 	}
@@ -1047,6 +1009,28 @@ func (s *Service) PairPage(ctx context.Context, token string, start bool) (*Pair
 	return &PairPageState{Label: n.Label, ExpiresAt: *n.PairTokenExpiresAt, QRResult: s.qrResult(n)}, nil
 }
 
+// PairPageQR returns the current QR code as a PNG, starting pairing again if it had stopped.
+func (s *Service) PairPageQR(ctx context.Context, token string) ([]byte, error) {
+	if _, err := s.PairPage(ctx, token, true); err != nil {
+		return nil, err
+	}
+	n, err := s.pairNumber(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	for range 50 { // WhatsApp needs a moment to issue the first code
+		if qr, _ := s.WA.PairingState(n.ID); qr != "" {
+			return qrcode.Encode(qr, qrcode.Medium, 400)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return nil, newErr(409, "not_pairing", "no QR code to show: the number is already connected or WhatsApp did not answer")
+}
+
 func (s *Service) PairPageCode(ctx context.Context, token, phone string) (string, error) {
 	n, err := s.pairNumber(ctx, token)
 	if err != nil {
@@ -1054,3 +1038,6 @@ func (s *Service) PairPageCode(ctx context.Context, token, phone string) (string
 	}
 	return s.pairCode(ctx, n, phone)
 }
+
+// SetOnlineForTest replaces the check that the sign-in number is connected.
+func (s *Service) SetOnlineForTest(f func(string) bool) { s.online = f }

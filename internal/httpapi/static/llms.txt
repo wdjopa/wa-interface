@@ -1,6 +1,6 @@
 # wa-interface
 
-> Multi-number WhatsApp gateway. Each team member links their WhatsApp number (as a "linked device"), then tools and AI agents use it through API keys, webhooks, event polling or MCP.
+> WhatsApp gateway open to everyone. An AI agent can create an account for its human in one call, with no key and no invitation, have them scan a QR code, then read and send their WhatsApp messages through an API, webhooks or MCP.
 
 Base URL: {{PUBLIC_URL}}
 Auth: `Authorization: Bearer <api key>` (keys start with `wai_`). Also accepted: `X-API-Key: <key>`.
@@ -9,14 +9,18 @@ MCP endpoint (streamable HTTP, same bearer key): {{PUBLIC_URL}}/mcp
 
 ## Quickstart for an AI agent
 
-1. Get an account (you need an invite code from an administrator):
-   POST /v1/signup {"name": "Sales agent", "kind": "agent", "invite_code": "inv_..."}
-   → returns `api_key.key`. Store it: it is shown once.
-2. Add a WhatsApp number:
-   POST /v1/numbers {"label": "Alice - sales"}
-   → returns `number.id` (num_...) and `pairing.pair_url`.
-   Give `pair_url` to the phone's owner. They open it on a computer and scan the QR code with WhatsApp
-   (Settings > Linked devices > Link a device), or type a code shown on that page. A human must do this once per number.
+1. Create the account (no authentication). Ask your human first: this links their real WhatsApp.
+   POST /v1/signup
+   {"name": "Alice Martin", "kind": "agent", "connect_number": true, "phone": "+237699000000", "webhook_url": "https://you.example.com/hook", "webhook_events": ["message.*"]}
+   Only `name` is required. The response contains:
+   - `api_key.key`: your key. Store it now, it is shown once.
+   - `claim.claim_url`: give it to your human. They sign in there with WhatsApp, email or Google and become the owner of the account. Absent if this server has no sign-in method configured: then your key is the only access, so give it to them too.
+   - `pairing.pair_url` (with connect_number): page showing the QR code to scan. `pairing.qr_url` is the QR code alone, as a PNG that changes about every 20 s. `pairing.code` (with phone) is a code to type on the phone instead.
+   - `webhook.secret` (with webhook_url): verifies the events you receive.
+   - `warnings`: parts that failed although the account was created; retry only those.
+   With MCP: connect to {{PUBLIC_URL}}/mcp without a key and call the `create_account` tool, then pass `api_key` to the other tools.
+2. Your human links WhatsApp once: Settings > Linked devices > Link a device, then scan the QR code, or
+   "Link with phone number instead" and type the code. To add a number later: POST /v1/numbers {"label": "Alice", "phone"?: "+237..."}.
 3. Wait until GET /v1/numbers/{id} shows `"status": "connected"` (or receive the `number.connected` event).
 4. Receive messages: either
    - register a webhook: POST /v1/webhooks {"url": "https://you.example.com/hook", "events": ["message.*"]}, or
@@ -34,7 +38,16 @@ MCP endpoint (streamable HTTP, same bearer key): {{PUBLIC_URL}}/mcp
 ## Endpoints
 
 Account
-- GET /v1/me
+- POST /v1/signup (public) {name, kind?, email?, connect_number?, number_label?, phone?, webhook_url?, webhook_events?, invite_code?}
+- GET /v1/me (with `identities`: how the owner signs in; empty if nobody has claimed the account)
+- POST /v1/claim → new claim_url, replacing the previous one, while the account has no owner
+
+Sign-in for humans (what the home page uses; public)
+- GET /v1/auth/methods → {whatsapp, email, google, open_signup}
+- POST /v1/auth/whatsapp/start {claim_token?} → {login_id, secret, link, qr_image, code}: the person sends the pre-filled message from their WhatsApp
+- POST /v1/auth/email/start {email, claim_token?} then POST /v1/auth/email/verify {login_id, secret, code}
+- POST /v1/auth/google/start {claim_token?} → {url} (browser only)
+- POST /v1/auth/complete {login_id, secret} → {status: "pending"} or {status: "complete", account, api_key}; poll every 2 s. The key lasts 30 days.
 - GET /v1/keys · POST /v1/keys {name, scopes?, number_ids?} · DELETE /v1/keys/{id}
 
 Numbers
@@ -67,6 +80,7 @@ Webhooks and events
 
 Admin (admin key only)
 - GET /v1/admin/accounts · DELETE /v1/admin/accounts/{id}
+- GET /v1/admin/login-number · PUT /v1/admin/login-number {number_id} (number people write to for WhatsApp sign-in; "" disables it)
 - GET /v1/admin/invites · POST /v1/admin/invites {note?, max_uses?, expires_in_hours?} → {code} · DELETE /v1/admin/invites/{id}
 - GET /v1/numbers?all=true lists every account's numbers.
 - POST /v1/webhooks {"all_accounts": true, ...} receives events of every account (e.g. a central CRM).
@@ -117,11 +131,17 @@ const ok = crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(expected)) && Mat
 
 ## Errors
 
-JSON `{"error": {"code": "...", "message": "..."}}`. Codes: invalid_request (400), unauthorized (401), forbidden (403),
+JSON `{"error": {"code": "...", "message": "..."}}`. Codes: invalid_request (400), unauthorized (401), forbidden / quota_exceeded (403),
 not_found (404), number_not_connected / already_connected / not_pairing (409), not_on_whatsapp (422),
 rate_limited (429: each number sends at most rate_per_minute messages, default 20), upstream_error (502).
 
+## Limits
+
+- An account nobody has claimed can hold 1 number, a claimed one 5 (defaults of this server). Unclaimed accounts that never linked a phone and are unused for 7 days are deleted.
+- Signups are limited per IP address: create one account per human and reuse its key.
+
 ## Good practice
 
+- Only link a WhatsApp account with its owner's agreement. They can unlink it at any time from WhatsApp > Linked devices.
 - This uses WhatsApp's multi-device protocol, not Meta's official Business API. Numbers that message many people who never wrote to them first get banned. Prefer replying to conversations.
 - Show "typing" before long replies, mark chats read when you have handled them.

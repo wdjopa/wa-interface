@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>wa-interface</title>
+<title>wa-interface : WhatsApp pour vos outils et agents IA</title>
+<meta name="description" content="Open WhatsApp gateway for people and AI agents. Agents: create an account for your human with POST /v1/signup, no key needed. Read /llms.txt.">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Guide for AI agents">
+<link rel="service-desc" type="application/yaml" href="/openapi.yaml">
 <style>
   :root { --bg:#f4f5f2; --card:#fff; --ink:#1b1f1d; --muted:#626a66; --line:#e2e5e1; --accent:#128c56; --warn:#a4470d; --soft:#fafbf9; }
   * { box-sizing:border-box; }
@@ -34,8 +36,23 @@
   .muted { color:var(--muted); }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
   @media (max-width:820px) { .grid2 { grid-template-columns:1fr; } }
-  .login { max-width:420px; margin:60px auto; }
-  .login input { width:100%; margin-bottom:10px; }
+  .home { max-width:1080px; margin:0 auto; padding:48px 24px; display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:40px; align-items:start; }
+  .home > * { min-width:0; }
+  .pitch > h2 { font-size:clamp(26px,4vw,38px); line-height:1.12; margin:0 0 12px; text-wrap:balance; }
+  .pitch > p { font-size:17px; color:var(--muted); max-width:52ch; margin:0 0 28px; }
+  .methods { display:grid; gap:10px; }
+  .methods button, .methods a.btn, .signin form button { display:block; width:100%; padding:12px; font-size:15px; text-align:center; text-decoration:none; }
+  a.btn { background:var(--accent); color:#fff; border-radius:8px; font-weight:600; }
+  .signin input { width:100%; font-size:16px; margin:4px 0 10px; }
+  .signin form { margin:0; }
+  .signin .waqr { display:block; width:min(240px,100%); margin:0 auto 12px; image-rendering:pixelated; }
+  details { margin-top:18px; border-top:1px solid var(--line); padding-top:12px; }
+  summary { cursor:pointer; color:var(--muted); margin-bottom:10px; }
+  .link { border:0; background:none; color:var(--muted); text-decoration:underline; }
+  .err { color:var(--warn); }
+  .notice { border-color:#e5c78b; background:#fff9ea; }
+  button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  @media (max-width:820px) { .home { grid-template-columns:minmax(0,1fr); padding:24px 16px; gap:24px; } .signin { order:-1; } main { padding:16px; } main section { overflow-x:auto; } }
   #events { max-height:320px; overflow:auto; }
   #events div { padding:6px 0; border-top:1px solid var(--line); }
   pre { white-space:pre-wrap; margin:0; }
@@ -45,26 +62,35 @@
 <body>
 <header><h1>wa-interface</h1><span class="who" id="who"></span><button id="logoutBtn" hidden>Se déconnecter</button></header>
 
-<div id="login" class="login" hidden>
-  <section>
-    <h2>Connexion</h2>
-    <p class="sub">Collez votre clé API (<span class="mono">wai_…</span>).</p>
-    <form id="loginForm"><input id="keyInput" placeholder="wai_…" autocomplete="off" required><button class="primary">Entrer</button></form>
-    <p class="muted" id="loginErr"></p>
-  </section>
-  <section style="margin-top:16px">
-    <h2>Créer un compte</h2>
-    <p class="sub">Il faut un code d'invitation donné par l'administrateur.</p>
-    <form id="signupForm">
-      <input id="suName" placeholder="Votre nom" required>
-      <input id="suCode" placeholder="Code d'invitation" required>
-      <button class="primary">Créer mon compte</button>
-    </form>
-    <div id="signupOut"></div>
+<div id="login" class="home" hidden>
+  <div class="pitch">
+    <h2 id="homeTitle">Reliez votre WhatsApp à vos outils et à vos agents IA</h2>
+    <p id="homeText">Créez un compte, scannez un QR code, et recevez vos messages par webhook, API ou MCP. Ouvert à tous, sans invitation.</p>
+    <section id="agentBox">
+      <h2>Vous êtes un agent IA ?</h2>
+      <p class="sub">Créez le compte de votre humain en un appel, sans clé. La réponse contient la clé API, le lien et le QR code à scanner, et le lien pour qu'il devienne propriétaire du compte.</p>
+      <pre class="mono secret" id="agentSnippet"></pre>
+      <p class="muted">Guide complet : <a href="/llms.txt">/llms.txt</a> · <a href="/openapi.yaml">/openapi.yaml</a> · MCP : <span class="mono">/mcp</span> (outil <span class="mono">create_account</span>)</p>
+    </section>
+  </div>
+  <section class="signin">
+    <h2 id="signinTitle">Se connecter ou créer un compte</h2>
+    <p class="sub">Votre compte est créé à la première connexion.</p>
+    <p class="err" id="loginErr" role="alert" hidden></p>
+    <div id="signin"></div>
+    <details id="keyBox"><summary>J'ai une clé API</summary>
+      <form id="loginForm"><label for="keyInput">Clé API</label><input id="keyInput" placeholder="wai_…" autocomplete="off" required><button>Entrer</button></form>
+    </details>
   </section>
 </div>
 
 <main id="app" hidden>
+  <section id="owner">
+    <h2>Se connecter à ce compte</h2>
+    <p class="sub" id="ownerText"></p>
+    <div id="ownerList"></div>
+    <div id="ownerAdd"></div>
+  </section>
   <section>
     <h2>Numéros WhatsApp</h2>
     <p class="sub">Chaque numéro est relié comme « appareil connecté ». Envoyez le lien d'appairage à la personne qui a le téléphone.</p>
@@ -115,6 +141,7 @@
 
   <section id="admin" hidden>
     <h2>Administration</h2>
+    <p class="sub">Connexion par WhatsApp : <span id="loginNumber"></span></p>
     <p class="sub">Invitations pour créer des comptes (humains ou agents IA).</p>
     <form class="row" id="addInvite"><input id="invNote" placeholder="Note (ex. équipe ventes)"><input id="invUses" type="number" min="1" value="10" style="width:90px" title="Nombre d'utilisations">
       <input id="invHours" type="number" min="0" value="168" style="width:90px" title="Validité (heures, 0 = illimitée)"><button class="primary">Créer une invitation</button></form>
@@ -128,6 +155,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const base = location.origin;
+const claim = location.pathname.startsWith('/claim/') ? location.pathname.split('/')[2] : '';
+let methods = {}, waiting = 0, loginNumberId = '';
 let KEY = localStorage.getItem('wai_key') || '';
 let me = null, numbersCache = [], cursor = 0;
 
@@ -141,7 +170,7 @@ function h(tag, attrs = {}, ...kids) {
 }
 
 async function api(path, method = 'GET', body) {
-  const r = await fetch(base + path, { method, headers: { Authorization: 'Bearer ' + KEY, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(base + path, { method, headers: { ...(KEY ? { Authorization: 'Bearer ' + KEY } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   if (r.status === 204) return null;
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error?.message || 'Erreur ' + r.status);
@@ -152,11 +181,142 @@ function secretBox(target, title, value, note) {
   $(target).replaceChildren(h('div', { class: 'secret' }, h('b', {}, title), h('div', { class: 'mono' }, value), note ? h('div', { class: 'muted' }, note) : null));
 }
 
+function showError(msg) { $('loginErr').textContent = msg || ''; $('loginErr').hidden = !msg; }
+
+function enter(res) {
+  KEY = res.api_key.key;
+  localStorage.setItem('wai_key', KEY);
+  history.replaceState(null, '', '/');
+  location.reload();
+}
+
+// Poll a sign-in until it is confirmed. Starting another one, or leaving, stops the previous loop.
+async function waitFor(handle, onDone, onFail) {
+  const mine = ++waiting;
+  while (mine === waiting) {
+    await new Promise(r => setTimeout(r, 2000));
+    if (mine !== waiting) return;
+    try {
+      const r = await fetch('/v1/auth/complete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login_id: handle.login_id, secret: handle.secret }) });
+      const d = await r.json();
+      if (mine !== waiting) return;
+      if (r.ok && d.status === 'complete') return onDone(d);
+      if (r.status === 409 || r.status === 410) return onFail(d.error.message);
+    } catch { /* offline for a moment: keep trying */ }
+  }
+}
+
+// Draws the sign-in choices in a box. Used on the home page, on claim links, and to add a method to an account.
+function signin(box, { fail, done, allowName }) {
+  const post = (path, body = {}) => api(path, 'POST', claim ? { ...body, claim_token: claim } : body);
+  const run = fn => async e => { e?.preventDefault(); fail(''); const b = e?.submitter || e?.currentTarget; if (b) b.disabled = true; try { await fn(); } catch (x) { fail(x.message); } if (b) b.disabled = false; };
+  const back = () => h('button', { type: 'button', class: 'link', onclick: menu }, 'Choisir une autre méthode');
+
+  const whatsapp = async () => {
+    const l = await post('/v1/auth/whatsapp/start');
+    const phone = matchMedia('(pointer: coarse)').matches;
+    const open = h('a', { class: 'btn', href: l.link, target: '_blank', rel: 'noopener' }, 'Ouvrir WhatsApp');
+    const qr = h('img', { class: 'waqr', src: l.qr_image, alt: 'QR code qui ouvre WhatsApp avec le message de connexion' });
+    box.replaceChildren(h('div', { class: 'methods' },
+      phone ? open : qr,
+      h('p', {}, phone ? 'Envoyez le message déjà écrit, puis revenez ici.' : 'Scannez avec l’appareil photo du téléphone, puis envoyez le message déjà écrit.'),
+      phone ? null : h('a', { href: l.link, target: '_blank', rel: 'noopener' }, 'WhatsApp est sur cet appareil'),
+      h('p', { class: 'muted' }, 'Ou envoyez ', h('b', { class: 'mono' }, l.code), ' au +' + l.phone + '. En attente de votre message…'), back()));
+    waitFor(l, done, msg => { menu(); fail(msg); });
+  };
+
+  const email = () => {
+    waiting++;
+    const input = h('input', { id: 'emailInput', type: 'email', autocomplete: 'email', required: '' });
+    box.replaceChildren(h('form', { class: 'methods', onsubmit: run(async () => {
+      const l = await post('/v1/auth/email/start', { email: input.value });
+      const code = h('input', { id: 'codeInput', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6', required: '' });
+      box.replaceChildren(h('form', { class: 'methods', onsubmit: run(async () => done(await api('/v1/auth/email/verify', 'POST', { login_id: l.login_id, secret: l.secret, code: code.value }))) },
+        h('div', {}, h('label', { for: 'codeInput' }, 'Code à 6 chiffres envoyé à ' + input.value), code), h('button', { class: 'primary' }, 'Valider'), back()));
+      code.focus();
+    }) }, h('div', {}, h('label', { for: 'emailInput' }, 'Votre adresse email'), input), h('button', { class: 'primary' }, 'Recevoir un code'), back()));
+    input.focus();
+  };
+
+  const byName = () => {
+    waiting++;
+    const input = h('input', { id: 'nameInput', autocomplete: 'name', maxlength: '100', required: '' });
+    box.replaceChildren(h('form', { class: 'methods', onsubmit: run(async () => {
+      const r = await api('/v1/signup', 'POST', { name: input.value, kind: 'human' });
+      const copy = h('button', { type: 'button', onclick: () => navigator.clipboard.writeText(r.api_key.key).then(() => copy.textContent = 'Copiée') }, 'Copier la clé');
+      box.replaceChildren(h('div', { class: 'methods' }, h('p', {}, 'Compte créé. Gardez cette clé : elle seule permet d’y revenir, et elle ne sera plus affichée.'),
+        h('div', { class: 'secret mono' }, r.api_key.key), copy, h('button', { type: 'button', class: 'primary', onclick: () => enter(r) }, 'Clé gardée, continuer')));
+    }) },
+      h('div', {}, h('label', { for: 'nameInput' }, 'Votre nom'), input), h('button', { class: 'primary' }, 'Créer mon compte'), back()));
+    input.focus();
+  };
+
+  function menu() {
+    waiting++;
+    const list = [
+      methods.whatsapp && h('button', { type: 'button', class: 'primary', onclick: run(whatsapp) }, 'Continuer avec WhatsApp'),
+      methods.google && h('button', { type: 'button', onclick: run(async () => { const u = (await post('/v1/auth/google/start')).url; sessionStorage.setItem('wai_google', '1'); location.href = u; }) }, 'Continuer avec Google'),
+      methods.email && h('button', { type: 'button', onclick: () => { fail(''); email(); } }, 'Continuer avec un email'),
+      allowName && methods.open_signup && h('button', { type: 'button', onclick: () => { fail(''); byName(); } }, 'Créer un compte avec juste mon nom'),
+    ].filter(Boolean);
+    box.replaceChildren(h('div', { class: 'methods' }, list.length ? list : h('p', { class: 'muted' }, 'Aucune méthode de connexion n’est disponible pour le moment.')));
+  }
+  menu();
+}
+
+async function showHome() {
+  $('login').hidden = false;
+  $('agentSnippet').textContent =
+`curl -X POST ${base}/v1/signup \\
+  -H "Content-Type: application/json" \\
+  -d '{"name":"Prénom Nom","kind":"agent","connect_number":true,
+       "webhook_url":"https://exemple.com/hook"}'`;
+  if (claim) {
+    $('agentBox').hidden = $('keyBox').hidden = true;
+    $('signinTitle').textContent = 'Devenir propriétaire du compte';
+    try {
+      const c = await api('/v1/claims/' + claim);
+      $('homeTitle').textContent = `Le compte « ${c.account_name} » vous attend`;
+      $('homeText').textContent = 'Il a été créé pour vous, sans doute par votre agent IA. Connectez-vous pour en devenir propriétaire : vous pourrez gérer les numéros, les clés et les webhooks. L’agent garde sa clé, que vous pourrez révoquer.';
+    } catch (e) {
+      $('homeTitle').textContent = 'Ce lien n’est plus valable';
+      $('homeText').textContent = 'Il a expiré ou a déjà servi. Demandez-en un nouveau à la personne ou à l’agent qui vous l’a envoyé.';
+      $('signin').closest('section').hidden = true;
+      return;
+    }
+  }
+  signin($('signin'), { fail: showError, done: enter, allowName: !claim });
+}
+
+function showOwner() {
+  const ids = me.identities, names = { whatsapp: 'WhatsApp', email: 'Email', google: 'Google' };
+  $('owner').hidden = me.account.id === 'acc_admin';
+  $('owner').classList.toggle('notice', !ids.length);
+  $('ownerText').textContent = ids.length ? 'Ces méthodes ouvrent ce compte.' : (methods.whatsapp || methods.email || methods.google ? 'Ce compte n’est accessible qu’avec sa clé API. Ajoutez une méthode de connexion pour ne pas le perdre et pouvoir relier plus de numéros.' : 'Ce compte n’est accessible qu’avec sa clé API : gardez-la en lieu sûr.');
+  $('ownerList').replaceChildren(...ids.map(i => h('div', {}, names[i.provider] + ' : ' + i.display)));
+  if (!methods.whatsapp && !methods.email && !methods.google) return;
+  const err = h('p', { class: 'err' }), box = h('div', { style: 'max-width:360px;margin-top:10px' });
+  const open = () => { $('ownerAdd').replaceChildren(err, box); signin(box, { fail: m => err.textContent = m, done: () => location.reload() }); };
+  if (ids.length) $('ownerAdd').replaceChildren(h('button', { style: 'margin-top:10px', onclick: open }, 'Ajouter une méthode')); else open();
+}
+
 async function boot() {
-  if (!KEY) { $('login').hidden = false; return; }
+  // Only accept a Google return that this tab asked for: a crafted link must not sign you in to someone else's account.
+  const back = new URLSearchParams(sessionStorage.getItem('wai_google') ? location.hash.slice(1) : '');
+  sessionStorage.removeItem('wai_google');
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  if (back.get('login_id')) {
+    try { return enter(await api('/v1/auth/complete', 'POST', { login_id: back.get('login_id'), secret: back.get('secret') })); }
+    catch (e) { back.set('login_error', e.message); }
+  }
+  methods = await fetch('/v1/auth/methods').then(r => r.json()).catch(() => ({}));
+  if (claim) KEY = ''; // a claim link signs in to another account
+  if (back.get('login_error')) showError(back.get('login_error'));
+  if (!KEY) return showHome();
   try { me = await api('/v1/me'); }
-  catch { localStorage.removeItem('wai_key'); KEY = ''; $('login').hidden = false; return; }
+  catch { localStorage.removeItem('wai_key'); KEY = ''; return showHome(); }
   $('login').hidden = true; $('app').hidden = false; $('logoutBtn').hidden = false;
+  showOwner();
   $('who').textContent = `${me.account.name}${me.account.is_admin ? ' · admin' : ''} · clé ${me.key.prefix}…`;
   $('apiBase').textContent = base + '/v1'; $('mcpUrl').textContent = base + '/mcp';
   $('llms').href = base + '/llms.txt'; $('oapi').href = base + '/openapi.yaml';
@@ -184,6 +344,7 @@ async function loadNumbers() {
     h('td', { class: 'mono muted' }, n.id),
     h('td', { class: 'row' },
       n.status !== 'connected' ? h('button', { onclick: () => pair(n.id) }, 'Appairer') : null,
+      me.account.is_admin && n.account_id === me.account.id && n.status === 'connected' && n.id !== loginNumberId ? h('button', { onclick: () => setLoginNumber(n.id) }, 'Utiliser pour la connexion') : null,
       n.status === 'connected' ? h('button', { onclick: () => act(`/v1/numbers/${n.id}/logout`, 'POST', `Délier ${n.label} du téléphone ?`) }, 'Délier') : null,
       h('button', { class: 'danger', onclick: () => act(`/v1/numbers/${n.id}`, 'DELETE', `Supprimer ${n.label} et tout son historique ?`) }, 'Supprimer')))));
   const sel = $('hookNumber'), cur = sel.value;
@@ -198,8 +359,8 @@ async function act(path, method, question) {
 }
 
 function showPair(p) {
-  $('pairOut').replaceChildren(h('div', { class: 'secret' },
-    h('b', {}, "Lien d'appairage : "), h('a', { href: p.pair_url, target: '_blank' }, p.pair_url),
+  $('pairOut').replaceChildren(h('div', { class: 'secret' }, h('b', {}, 'Dernière étape : '),
+    h('a', { href: p.pair_url, target: '_blank' }, 'ouvrir la page du QR code'), h('div', { class: 'mono' }, p.pair_url),
     h('div', { class: 'muted' }, `Ouvrez-le sur un ordinateur et scannez le QR code avec le téléphone, ou envoyez-le à son propriétaire. Valable jusqu'à ${new Date(p.expires_at).toLocaleString()}.`)));
 }
 
@@ -245,7 +406,7 @@ $('addHook').onsubmit = async e => {
 
 async function loadKeys() {
   const { keys } = await api('/v1/keys');
-  $('keys').replaceChildren(...keys.filter(k => !k.revoked_at).map(k => h('tr', {},
+  $('keys').replaceChildren(...keys.filter(k => !k.revoked_at && !k.is_session).map(k => h('tr', {},
     h('td', {}, h('div', {}, k.name), h('div', { class: 'muted mono' }, k.prefix + '… · ' + k.scopes.join(', '))),
     h('td', { class: 'muted' }, k.last_used_at ? 'utilisée ' + new Date(k.last_used_at).toLocaleDateString() : 'jamais utilisée'),
     h('td', {}, k.id === me.key.id ? h('span', { class: 'muted' }, 'clé actuelle') : h('button', { class: 'danger', onclick: () => act(`/v1/keys/${k.id}`, 'DELETE', `Révoquer la clé ${k.name} ?`) }, 'Révoquer')))));
@@ -278,7 +439,14 @@ async function pollEvents() {
   }
 }
 
+async function setLoginNumber(id) {
+  try { await api('/v1/admin/login-number', 'PUT', { number_id: id }); } catch (e) { alert(e.message); }
+  await loadAdmin(); loadNumbers();
+}
+
 async function loadAdmin() {
+  loginNumberId = (await api('/v1/admin/login-number')).number_id;
+  $('loginNumber').replaceChildren(loginNumberId ? h('span', {}, h('span', { class: 'mono' }, loginNumberId), ' ', h('button', { onclick: () => setLoginNumber('') }, 'Désactiver')) : 'désactivée. Reliez un numéro à ce compte admin, puis cliquez sur « Utiliser pour la connexion ».');
   const [{ invites }, { accounts }] = await Promise.all([api('/v1/admin/invites'), api('/v1/admin/accounts')]);
   $('invites').replaceChildren(...invites.map(i => h('tr', {},
     h('td', {}, i.note || i.id), h('td', { class: 'muted' }, `${i.uses}/${i.max_uses} utilisations`),
@@ -299,18 +467,8 @@ $('addInvite').onsubmit = async e => {
   } catch (err) { alert(err.message); }
 };
 
-$('loginForm').onsubmit = e => { e.preventDefault(); KEY = $('keyInput').value.trim(); localStorage.setItem('wai_key', KEY); boot().catch(err => $('loginErr').textContent = err.message); };
-$('signupForm').onsubmit = async e => {
-  e.preventDefault();
-  try {
-    const r = await fetch(base + '/v1/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('suName').value, invite_code: $('suCode').value, kind: 'human' }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error?.message || 'Erreur');
-    secretBox('signupOut', 'Votre clé API (notez-la, elle ne sera plus affichée) : ', d.api_key.key);
-    $('keyInput').value = d.api_key.key;
-  } catch (err) { $('signupOut').textContent = err.message; }
-};
-$('logoutBtn').onclick = () => { localStorage.removeItem('wai_key'); location.reload(); };
+$('loginForm').onsubmit = e => { e.preventDefault(); KEY = $('keyInput').value.trim(); localStorage.setItem('wai_key', KEY); boot().catch(err => showError(err.message)); };
+$('logoutBtn').onclick = async () => { await api('/v1/auth/signout', 'POST').catch(() => {}); localStorage.removeItem('wai_key'); location.href = '/'; };
 boot();
 </script>
 </body>

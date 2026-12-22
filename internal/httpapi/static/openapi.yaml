@@ -19,7 +19,7 @@ paths:
   /v1/signup:
     post:
       tags: [account]
-      summary: Create an account with an invite code
+      summary: Create an account, open to everyone, with optional number and webhook
       security: []
       requestBody:
         required: true
@@ -27,12 +27,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, invite_code]
+              required: [name]
               properties:
                 name: { type: string }
                 email: { type: string }
                 kind: { type: string, enum: [human, agent], default: human }
-                invite_code: { type: string }
+                invite_code: { type: string, description: Only if open signup is off }
+                connect_number: { type: boolean, description: Also add a WhatsApp number and return its pairing link }
+                number_label: { type: string }
+                phone: { type: string, description: Phone to link; also returns pairing.code to type on it }
+                webhook_url: { type: string, format: uri }
+                webhook_events: { type: array, items: { type: string } }
       responses:
         "201":
           description: Account and its first API key (key shown once)
@@ -43,8 +48,77 @@ paths:
                 properties:
                   account: { $ref: "#/components/schemas/Account" }
                   api_key: { $ref: "#/components/schemas/APIKeyWithSecret" }
+                  claim:
+                    type: object
+                    description: Link the human opens to become the owner of the account
+                    properties:
+                      claim_url: { type: string }
+                      expires_at: { type: string, format: date-time }
+                  number: { $ref: "#/components/schemas/Number" }
+                  pairing: { $ref: "#/components/schemas/Pairing" }
+                  webhook: { $ref: "#/components/schemas/Webhook" }
+                  warnings: { type: array, items: { type: string } }
                   next_steps: { type: array, items: { type: string } }
         "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/claim:
+    post:
+      tags: [account]
+      summary: New claim link for an account without an owner (replaces the previous one)
+      responses:
+        "201": { description: claim_url and expires_at }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/auth/methods:
+    get:
+      tags: [account]
+      summary: Sign-in methods available on this server
+      security: []
+      responses:
+        "200": { description: "whatsapp, email, google, open_signup (booleans)" }
+  /v1/auth/whatsapp/start:
+    post:
+      tags: [account]
+      summary: Start a WhatsApp sign-in; the person sends the pre-filled message
+      security: []
+      responses:
+        "201": { description: "login_id, secret, code, link, qr_image, expires_at" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/email/start:
+    post:
+      tags: [account]
+      summary: Send a 6-digit sign-in code by email
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [email], properties: { email: { type: string }, claim_token: { type: string } } }
+      responses:
+        "201": { description: "login_id, secret, expires_at" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/auth/email/verify:
+    post:
+      tags: [account]
+      summary: Check the email code and get a 30-day key
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [login_id, secret, code], properties: { login_id: { type: string }, secret: { type: string }, code: { type: string } } }
+      responses:
+        "200": { description: "status, account, api_key" }
+        "410": { $ref: "#/components/responses/Error" }
+  /v1/auth/complete:
+    post:
+      tags: [account]
+      summary: Exchange a confirmed sign-in for a 30-day key (poll while pending)
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [login_id, secret], properties: { login_id: { type: string }, secret: { type: string } } }
+      responses:
+        "200": { description: "status pending, or complete with account and api_key" }
+        "410": { $ref: "#/components/responses/Error" }
   /v1/me:
     get:
       tags: [account]

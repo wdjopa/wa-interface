@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -40,20 +39,35 @@ func (s *Server) Handler() http.Handler {
 	auth := s.auth
 
 	// Public
-	mux.HandleFunc("GET /{$}", s.serveStatic("static/index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /{$}", s.home)
+	mux.HandleFunc("GET /claim/{token}", s.serveStatic("static/index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "User-agent: *\nAllow: /\nDisallow: /pair/\nDisallow: /claim/\n")
+	})
 	mux.HandleFunc("GET /pair/{token}", s.serveStatic("static/pair.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /llms.txt", s.serveStatic("static/llms.txt", "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /openapi.yaml", s.serveStatic("static/openapi.yaml", "application/yaml"))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /v1", s.index)
 	mux.HandleFunc("POST /v1/signup", s.signup)
+	mux.HandleFunc("GET /v1/claims/{token}", s.claimInfo)
+	mux.HandleFunc("GET /v1/auth/methods", s.authMethods)
+	mux.HandleFunc("POST /v1/auth/whatsapp/start", s.startLogin(s.startWhatsApp))
+	mux.HandleFunc("POST /v1/auth/email/start", s.startLogin(s.startEmail))
+	mux.HandleFunc("POST /v1/auth/email/verify", s.verifyEmail)
+	mux.HandleFunc("POST /v1/auth/google/start", s.startLogin(s.startGoogle))
+	mux.HandleFunc("POST /v1/auth/complete", s.completeLogin)
+	mux.HandleFunc("GET /auth/google/callback", s.googleCallback)
 	mux.HandleFunc("GET /pair/{token}/state", s.pairState)
+	mux.HandleFunc("GET /pair/{token}/qr.png", s.pairQR)
 	mux.HandleFunc("POST /pair/{token}/start", s.pairStart)
 	mux.HandleFunc("POST /pair/{token}/code", s.pairCode)
 
 	// Account
 	mux.Handle("GET /v1/me", auth(s.me))
 	mux.Handle("PATCH /v1/me", auth(s.updateMe))
+	mux.Handle("POST /v1/claim", auth(s.newClaim))
+	mux.Handle("POST /v1/auth/signout", auth(s.signOut))
 	mux.Handle("GET /v1/keys", auth(s.listKeys))
 	mux.Handle("POST /v1/keys", auth(s.createKey))
 	mux.Handle("DELETE /v1/keys/{id}", auth(s.revokeKey))
@@ -98,6 +112,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/admin/invites", auth(s.adminCreateInvite))
 	mux.Handle("DELETE /v1/admin/invites/{id}", auth(s.adminDeleteInvite))
 
+	mux.Handle("GET /v1/admin/login-number", auth(s.loginNumber))
+	mux.Handle("PUT /v1/admin/login-number", auth(s.setLoginNumber))
+
 	// MCP (Model Context Protocol, streamable HTTP, stateless)
 	mux.Handle("POST /mcp", s.mcpAuth(http.HandlerFunc(s.mcp)))
 	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +151,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-API-Key, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -156,7 +173,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, status: 200}
 		next.ServeHTTP(sw, r)
 		if r.URL.Path != "/healthz" && !strings.HasSuffix(r.URL.Path, "/state") {
-			s.log.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+			s.log.Info("http", "method", r.Method, "path", logPath(r.URL.Path), "status", sw.status, "ms", time.Since(start).Milliseconds())
 		}
 	})
 }
@@ -190,7 +207,7 @@ func writeError(w http.ResponseWriter, e *app.Error) {
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	e := app.AsError(err)
 	if e.Status >= 500 {
-		s.log.Error("request failed", "path", r.URL.Path, "err", err)
+		s.log.Error("request failed", "path", logPath(r.URL.Path), "err", err)
 	}
 	writeError(w, e)
 }
@@ -226,14 +243,6 @@ func qInt(r *http.Request, key string, def int) int {
 func qBool(r *http.Request, key string) bool {
 	b, _ := strconv.ParseBool(r.URL.Query().Get(key))
 	return b
-}
-
-func clientIP(r *http.Request) string {
-	if f := r.Header.Get("X-Forwarded-For"); f != "" {
-		return strings.TrimSpace(strings.Split(f, ",")[0])
-	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return host
 }
 
 func (s *Server) serveStatic(path, ctype string) http.HandlerFunc {

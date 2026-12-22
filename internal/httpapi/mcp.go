@@ -18,6 +18,7 @@ import (
 var mcpVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 const mcpInstructions = `wa-interface lets you operate WhatsApp numbers. Typical flow:
+0. No API key? Call create_account: it is open to everyone and returns a key, a claim link to give to your human, and optionally a WhatsApp pairing link and a webhook. Then either reconnect with "Authorization: Bearer <key>" or pass the key as the api_key argument of every other tool.
 1. list_numbers to see the numbers you can use (status must be "connected" to send).
 2. To add a number: add_number, then give the returned pair_url to the phone's owner; they scan the QR code in WhatsApp > Linked devices.
 3. Read conversations with list_chats / list_messages; send with send_message (to = phone in international format or a chat id).
@@ -98,17 +99,17 @@ func (s *Server) tools() []*mcpTool {
 	return []*mcpTool{
 		{Name: "whoami", Description: "Show the account and API key in use, with its scopes.",
 			InputSchema: obj(map[string]any{}),
-			run:         func(ctx context.Context, p *app.Principal, a args) (any, error) { return svc.Me(p), nil }},
+			run:         func(ctx context.Context, p *app.Principal, a args) (any, error) { return svc.Me(ctx, p) }},
 		{Name: "list_numbers", Description: "List the WhatsApp numbers this key can use, with their status (connected, pairing, logged_out...).",
 			InputSchema: obj(map[string]any{}),
 			run: func(ctx context.Context, p *app.Principal, a args) (any, error) {
 				return svc.ListNumbers(ctx, p, false)
 			}},
 		{Name: "add_number", Description: "Add a WhatsApp number. Returns pairing.pair_url: give it to the phone's owner, who opens it on a computer and scans the QR code with WhatsApp (Linked devices).",
-			InputSchema: obj(map[string]any{"label": str("Who or what this number is for, e.g. 'Alice - sales'")}, "label"),
+			InputSchema: obj(map[string]any{"label": str("Who or what this number is for, e.g. 'Alice - sales'"), "phone": str("Optional phone number to link (+237699000000): also returns pairing.code to type on that phone instead of scanning")}, "label"),
 			run: func(ctx context.Context, p *app.Principal, a args) (any, error) {
 				l := a.str("label")
-				return svc.CreateNumber(ctx, p, &app.NumberInput{Label: &l})
+				return svc.CreateNumber(ctx, p, &app.NumberInput{Label: &l, Phone: a.str("phone")})
 			}},
 		{Name: "get_number", Description: "Get one number's details and live status.",
 			InputSchema: obj(map[string]any{"number_id": numberIDProp}, "number_id"),
@@ -213,15 +214,61 @@ func (s *Server) tools() []*mcpTool {
 	}
 }
 
+type ipKey struct{}
+
+// openTools work without an API key.
+func (s *Server) openTools() []*mcpTool {
+	return []*mcpTool{
+		{Name: "create_account", Description: "Create a wa-interface account for your human (free, no key or invitation needed). Returns api_key.key (shown once, store it) and claim.claim_url: give that link to your human so they own the account. Set connect_number to also get a WhatsApp pairing link and QR code, and webhook_url to receive messages.",
+			InputSchema: obj(map[string]any{
+				"name":           str("Name of the person or project the account is for"),
+				"connect_number": map[string]any{"type": "boolean", "description": "Also add a WhatsApp number and return its pairing link"},
+				"phone":          str("Optional phone number to link (+237699000000): also returns pairing.code to type on that phone instead of scanning"),
+				"webhook_url":    str("Optional https URL that will receive events"),
+				"webhook_events": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Default: all. E.g. [\"message.received\"]"},
+				"invite_code":    str("Only if this server has closed open signup"),
+			}, "name"),
+			run: func(ctx context.Context, _ *app.Principal, a args) (any, error) {
+				ip, _ := ctx.Value(ipKey{}).(string)
+				return s.svc.Signup(ctx, ip, &app.SignupInput{Name: a.str("name"), Kind: "agent", ConnectNumber: a.boolean("connect_number"), Phone: a.str("phone"),
+					WebhookURL: a.str("webhook_url"), WebhookEvents: a.strs("webhook_events"), InviteCode: a.str("invite_code")})
+			}},
+	}
+}
+
+// toolsFor lists the tools of a connection. Without a key on the connection, tools take it as an argument.
+func (s *Server) toolsFor(p *app.Principal) []*mcpTool {
+	if p != nil {
+		return s.tools()
+	}
+	out := s.openTools()
+	for _, t := range s.tools() {
+		props := t.InputSchema["properties"].(map[string]any)
+		props["api_key"] = str("Your API key (wai_...) from create_account. Not needed if the connection sends it as a Bearer token.")
+		req, _ := t.InputSchema["required"].([]string)
+		t.InputSchema["required"] = append([]string{"api_key"}, req...)
+		run := t.run
+		t.run = func(ctx context.Context, _ *app.Principal, a args) (any, error) {
+			p, err := s.svc.Authenticate(ctx, a.str("api_key"))
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, p, a)
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
 func (s *Server) mcpAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, err := s.svc.Authenticate(r.Context(), apiKeyFrom(r))
+		p, err := s.optionalPrincipal(r)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="wa-interface"`)
 			s.fail(w, r, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(context.WithValue(r.Context(), ctxKey{}, p), ipKey{}, clientIP(r))))
 	})
 }
 
@@ -288,7 +335,7 @@ func (s *Server) rpc(ctx context.Context, p *app.Principal, req *rpcReq) *rpcRes
 	case "ping":
 		resp.Result = map[string]any{}
 	case "tools/list":
-		resp.Result = map[string]any{"tools": s.tools()}
+		resp.Result = map[string]any{"tools": s.toolsFor(p)}
 	case "tools/call":
 		var params struct {
 			Name      string `json:"name"`
@@ -299,7 +346,7 @@ func (s *Server) rpc(ctx context.Context, p *app.Principal, req *rpcReq) *rpcRes
 			return resp
 		}
 		var tool *mcpTool
-		for _, t := range s.tools() {
+		for _, t := range s.toolsFor(p) {
 			if t.Name == params.Name {
 				tool = t
 			}

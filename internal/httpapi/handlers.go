@@ -20,7 +20,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		"description": "Multi-number WhatsApp gateway: API keys, webhooks and an MCP endpoint for AI agents.",
 		"auth":        "Authorization: Bearer <api key>",
 		"docs":        base + "/llms.txt", "openapi": base + "/openapi.yaml", "mcp": base + "/mcp",
-		"signup": "POST " + base + "/v1/signup {name, kind: human|agent, invite_code}",
+		"signup": "POST " + base + "/v1/signup {name, kind: human|agent, connect_number?, phone?, webhook_url?} (no key needed)",
 	})
 }
 
@@ -41,7 +41,7 @@ func (s *Server) signup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.svc.Me(principal(r)))
+	reply(s, w, r)(s.svc.Me(r.Context(), principal(r)))
 }
 
 func (s *Server) updateMe(w http.ResponseWriter, r *http.Request) {

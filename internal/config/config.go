@@ -24,6 +24,17 @@ type Config struct {
 	PairTokenTTLMinutes   int
 	WebhookMaxAttempts    int
 	WebhookTimeoutSeconds int
+
+	OpenSignup           bool // anyone (human or AI agent) can create an account
+	MaxNumbersUnverified int  // self-service account nobody has claimed yet
+	MaxNumbersVerified   int  // self-service account with a WhatsApp, email or Google identity
+	GoogleClientID       string
+	GoogleClientSecret   string
+	SMTPHost             string
+	SMTPPort             int
+	SMTPUser             string
+	SMTPPassword         string
+	SMTPFrom             string
 }
 
 func Load() (*Config, error) {
@@ -43,6 +54,17 @@ func Load() (*Config, error) {
 		PairTokenTTLMinutes:   envInt("WAI_PAIR_TOKEN_TTL_MINUTES", 30),
 		WebhookMaxAttempts:    envInt("WAI_WEBHOOK_MAX_ATTEMPTS", 10),
 		WebhookTimeoutSeconds: envInt("WAI_WEBHOOK_TIMEOUT_SECONDS", 15),
+
+		OpenSignup:           envBool("WAI_OPEN_SIGNUP", true),
+		MaxNumbersUnverified: envInt("WAI_MAX_NUMBERS_UNVERIFIED", 1),
+		MaxNumbersVerified:   envInt("WAI_MAX_NUMBERS_VERIFIED", 5),
+		GoogleClientID:       env("WAI_GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret:   env("WAI_GOOGLE_CLIENT_SECRET", ""),
+		SMTPHost:             env("WAI_SMTP_HOST", ""),
+		SMTPPort:             envInt("WAI_SMTP_PORT", 587),
+		SMTPUser:             env("WAI_SMTP_USER", ""),
+		SMTPPassword:         os.Getenv("WAI_SMTP_PASSWORD"),
+		SMTPFrom:             env("WAI_SMTP_FROM", ""),
 	}
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("WAI_DATABASE_URL is required")

@@ -212,4 +212,45 @@ CREATE TABLE wai_deliveries (
 );
 CREATE INDEX wai_deliveries_pending ON wai_deliveries(next_attempt_at) WHERE status = 'pending';
 CREATE INDEX wai_deliveries_webhook ON wai_deliveries(webhook_id, created_at DESC);
+`, `
+ALTER TABLE wai_accounts ADD COLUMN origin TEXT NOT NULL DEFAULT 'invite'; -- invite | open
+ALTER TABLE wai_accounts ADD COLUMN claim_token_hash TEXT UNIQUE;
+ALTER TABLE wai_accounts ADD COLUMN claim_expires_at TIMESTAMPTZ;
+ALTER TABLE wai_api_keys ADD COLUMN expires_at TIMESTAMPTZ;
+ALTER TABLE wai_api_keys ADD COLUMN is_session BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE wai_identities (
+	provider    TEXT NOT NULL, -- whatsapp | email | google
+	subject     TEXT NOT NULL, -- phone digits, lower-case email, Google user id
+	account_id  TEXT NOT NULL REFERENCES wai_accounts(id) ON DELETE CASCADE,
+	display     TEXT NOT NULL DEFAULT '',
+	created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+	PRIMARY KEY (provider, subject)
+);
+CREATE INDEX wai_identities_account ON wai_identities(account_id);
+
+CREATE TABLE wai_logins (
+	id                TEXT PRIMARY KEY,
+	method            TEXT NOT NULL,
+	secret_hash       TEXT NOT NULL,
+	code_hash         TEXT,
+	subject           TEXT,
+	claim_hash        TEXT, -- set when the login takes ownership through a claim link
+	link_account_id   TEXT REFERENCES wai_accounts(id) ON DELETE CASCADE,
+	account_id        TEXT REFERENCES wai_accounts(id) ON DELETE CASCADE,
+	is_new            BOOLEAN NOT NULL DEFAULT FALSE,
+	created_identity  BOOLEAN NOT NULL DEFAULT FALSE,
+	error             TEXT,
+	attempts          INT NOT NULL DEFAULT 0,
+	created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+	expires_at        TIMESTAMPTZ NOT NULL,
+	confirmed_at      TIMESTAMPTZ,
+	consumed_at       TIMESTAMPTZ
+);
+CREATE INDEX wai_logins_code ON wai_logins(code_hash) WHERE confirmed_at IS NULL;
+
+CREATE TABLE wai_settings (
+	key    TEXT PRIMARY KEY,
+	value  TEXT NOT NULL
+);
 `}

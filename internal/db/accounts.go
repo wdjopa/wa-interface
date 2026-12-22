@@ -13,21 +13,33 @@ type Account struct {
 	Email     *string   `json:"email,omitempty"`
 	Kind      string    `json:"kind"`
 	IsAdmin   bool      `json:"is_admin"`
+	Origin    string    `json:"-"` // invite | open (self-service signup)
 	CreatedAt time.Time `json:"created_at"`
 }
 
-const accountCols = `id, name, email, kind, is_admin, created_at`
+const accountCols = `id, name, email, kind, is_admin, origin, created_at`
 
 func scanAccount(r pgx.Row) (*Account, error) {
 	a := &Account{}
-	err := r.Scan(&a.ID, &a.Name, &a.Email, &a.Kind, &a.IsAdmin, &a.CreatedAt)
+	err := r.Scan(&a.ID, &a.Name, &a.Email, &a.Kind, &a.IsAdmin, &a.Origin, &a.CreatedAt)
 	return a, notFound(err)
 }
 
 func (d *DB) CreateAccount(ctx context.Context, a *Account) error {
-	return d.Pool.QueryRow(ctx,
-		`INSERT INTO wai_accounts (id, name, email, kind, is_admin) VALUES ($1,$2,$3,$4,$5) RETURNING created_at`,
-		a.ID, a.Name, a.Email, a.Kind, a.IsAdmin).Scan(&a.CreatedAt)
+	return createAccount(ctx, d.Pool, a)
+}
+
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func createAccount(ctx context.Context, q querier, a *Account) error {
+	if a.Origin == "" {
+		a.Origin = "invite"
+	}
+	return q.QueryRow(ctx,
+		`INSERT INTO wai_accounts (id, name, email, kind, is_admin, origin) VALUES ($1,$2,$3,$4,$5,$6) RETURNING created_at`,
+		a.ID, a.Name, a.Email, a.Kind, a.IsAdmin, a.Origin).Scan(&a.CreatedAt)
 }
 
 func (d *DB) GetAccount(ctx context.Context, id string) (*Account, error) {
@@ -86,31 +98,33 @@ type APIKey struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	IsSession  bool       `json:"is_session,omitempty"` // created by a dashboard sign-in
 }
 
-const keyCols = `id, account_id, name, prefix, scopes, number_ids, created_at, last_used_at, revoked_at`
+const keyCols = `id, account_id, name, prefix, scopes, number_ids, created_at, last_used_at, revoked_at, expires_at, is_session`
 
 func scanKey(r pgx.Row) (*APIKey, error) {
 	k := &APIKey{}
-	err := r.Scan(&k.ID, &k.AccountID, &k.Name, &k.Prefix, &k.Scopes, &k.NumberIDs, &k.CreatedAt, &k.LastUsedAt, &k.RevokedAt)
+	err := r.Scan(&k.ID, &k.AccountID, &k.Name, &k.Prefix, &k.Scopes, &k.NumberIDs, &k.CreatedAt, &k.LastUsedAt, &k.RevokedAt, &k.ExpiresAt, &k.IsSession)
 	return k, notFound(err)
 }
 
 func (d *DB) CreateAPIKey(ctx context.Context, k *APIKey, hash string) error {
-	return d.Pool.QueryRow(ctx, `INSERT INTO wai_api_keys (id, account_id, name, prefix, hash, scopes, number_ids)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING created_at`,
-		k.ID, k.AccountID, k.Name, k.Prefix, hash, k.Scopes, k.NumberIDs).Scan(&k.CreatedAt)
+	return d.Pool.QueryRow(ctx, `INSERT INTO wai_api_keys (id, account_id, name, prefix, hash, scopes, number_ids, expires_at, is_session)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING created_at`,
+		k.ID, k.AccountID, k.Name, k.Prefix, hash, k.Scopes, k.NumberIDs, k.ExpiresAt, k.IsSession).Scan(&k.CreatedAt)
 }
 
 // GetAPIKeyByHash returns an active key and its account.
 func (d *DB) GetAPIKeyByHash(ctx context.Context, hash string) (*APIKey, *Account, error) {
-	row := d.Pool.QueryRow(ctx, `SELECT k.id, k.account_id, k.name, k.prefix, k.scopes, k.number_ids, k.created_at, k.last_used_at, k.revoked_at,
-		a.id, a.name, a.email, a.kind, a.is_admin, a.created_at
+	row := d.Pool.QueryRow(ctx, `SELECT k.id, k.account_id, k.name, k.prefix, k.scopes, k.number_ids, k.created_at, k.last_used_at, k.revoked_at, k.expires_at, k.is_session,
+		a.id, a.name, a.email, a.kind, a.is_admin, a.origin, a.created_at
 		FROM wai_api_keys k JOIN wai_accounts a ON a.id = k.account_id
-		WHERE k.hash=$1 AND k.revoked_at IS NULL`, hash)
+		WHERE k.hash=$1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())`, hash)
 	k, a := &APIKey{}, &Account{}
-	err := row.Scan(&k.ID, &k.AccountID, &k.Name, &k.Prefix, &k.Scopes, &k.NumberIDs, &k.CreatedAt, &k.LastUsedAt, &k.RevokedAt,
-		&a.ID, &a.Name, &a.Email, &a.Kind, &a.IsAdmin, &a.CreatedAt)
+	err := row.Scan(&k.ID, &k.AccountID, &k.Name, &k.Prefix, &k.Scopes, &k.NumberIDs, &k.CreatedAt, &k.LastUsedAt, &k.RevokedAt, &k.ExpiresAt, &k.IsSession,
+		&a.ID, &a.Name, &a.Email, &a.Kind, &a.IsAdmin, &a.Origin, &a.CreatedAt)
 	if err != nil {
 		return nil, nil, notFound(err)
 	}
@@ -122,7 +136,7 @@ func (d *DB) TouchAPIKey(ctx context.Context, id string) {
 }
 
 func (d *DB) ListAPIKeys(ctx context.Context, accountID string) ([]*APIKey, error) {
-	rows, err := d.Pool.Query(ctx, `SELECT `+keyCols+` FROM wai_api_keys WHERE account_id=$1 ORDER BY created_at`, accountID)
+	rows, err := d.Pool.Query(ctx, `SELECT `+keyCols+` FROM wai_api_keys WHERE account_id=$1 AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at`, accountID)
 	if err != nil {
 		return nil, err
 	}

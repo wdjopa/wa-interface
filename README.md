@@ -1,7 +1,7 @@
 # wa-interface
 
 Passerelle WhatsApp multi-numéros, construite sur [whatsmeow](https://github.com/tulir/whatsmeow).
-Chaque membre de l'équipe relie son WhatsApp (comme « appareil connecté »), puis des outils (CRM…) et des agents IA l'utilisent avec des **clés API**, des **webhooks**, du **polling d'événements** ou en **MCP**.
+N'importe qui, humain ou agent IA, crée un compte sans invitation et relie son WhatsApp (comme « appareil connecté »), puis des outils (CRM…) et des agents IA l'utilisent avec des **clés API**, des **webhooks**, du **polling d'événements** ou en **MCP**.
 
 - Dashboard : `https://<domaine>/`
 - API REST : `https://<domaine>/v1`
@@ -79,14 +79,25 @@ puis sur le VPS :
 cd /opt/wa-interface && git pull && docker compose up -d --build   # avec Coolify : un simple push suffit (ou « Redeploy »)
 ```
 
-## Utilisation par l'équipe
+## Créer un compte
 
-1. **Admin** : dans le dashboard, section *Administration*, créer une invitation (ex. 20 utilisations, 7 jours) et la partager.
-   Variante plus simple : définir `WAI_SIGNUP_CODE` dans `.env`, un code d'équipe unique.
-2. **Chaque personne** (ou agent IA) crée son compte avec le code et reçoit sa clé API.
-3. **Ajouter un numéro** → un lien d'appairage s'affiche. La personne l'ouvre sur un ordinateur et scanne le QR code avec WhatsApp
+- **Humain** : sur la page d'accueil, avec WhatsApp (scanner un QR code, envoyer le message prérempli), Google, un code reçu par email, ou juste un nom (l'accès se fait alors avec la clé API).
+- **Agent IA** : un appel sans clé, `POST /v1/signup {"name": "Alice", "kind": "agent", "connect_number": true, "webhook_url": "https://..."}`, ou l'outil MCP `create_account`. La réponse contient la clé API, le lien et le QR code d'appairage, le secret du webhook et un lien (`claim_url`) pour que l'humain devienne propriétaire du compte.
+- **Inscription fermée** : avec `WAI_OPEN_SIGNUP=false`, il faut une invitation (dashboard, section *Administration*) ou `WAI_SIGNUP_CODE`.
+
+### Activer les méthodes de connexion
+
+Une méthode non configurée n'est pas affichée.
+
+- **WhatsApp** : connectez-vous avec `WAI_ADMIN_KEY`, reliez un numéro au compte admin, puis cliquez sur « Utiliser pour la connexion ». Prenez un numéro dédié : il répond automatiquement aux messages de connexion.
+- **Email** : variables `WAI_SMTP_*`.
+- **Google** : dans Google Cloud Console, créez un identifiant OAuth « Application Web » avec l'URI de redirection `https://<domaine>/auth/google/callback`, puis renseignez `WAI_GOOGLE_CLIENT_ID` et `WAI_GOOGLE_CLIENT_SECRET`.
+
+## Utilisation
+
+1. **Ajouter un numéro** → un lien d'appairage s'affiche. La personne l'ouvre sur un ordinateur et scanne le QR code avec WhatsApp
    (*Paramètres › Appareils connectés › Connecter un appareil*), ou demande un code à taper sur le téléphone.
-4. **Brancher les outils** :
+2. **Brancher les outils** :
    - CRM : un webhook (`POST /v1/webhooks`) + une clé API pour répondre (`POST /v1/numbers/{id}/messages`).
    - Agent IA avec MCP (Claude, etc.) :
      ```bash
@@ -127,7 +138,13 @@ Le format des événements et le code de vérification sont dans `/llms.txt`.
 | `WAI_DATABASE_URL` | — | Postgres (fourni par docker-compose) |
 | `WAI_PUBLIC_URL` | `http://localhost:8080` | URL publique (liens d'appairage, URLs des médias) |
 | `WAI_ADMIN_KEY` | — | Clé API administrateur (≥ 24 caractères) |
-| `WAI_SIGNUP_CODE` | — | Code d'inscription d'équipe partagé (optionnel) |
+| `WAI_OPEN_SIGNUP` | true | Tout le monde peut créer un compte ; `false` : sur invitation |
+| `WAI_SIGNUP_CODE` | — | Code d'inscription partagé quand l'inscription est fermée (optionnel) |
+| `WAI_MAX_NUMBERS_UNVERIFIED` | 1 | Numéros max. d'un compte ouvert sans propriétaire connecté |
+| `WAI_MAX_NUMBERS_VERIFIED` | 5 | Numéros max. d'un compte ouvert avec propriétaire |
+| `WAI_GOOGLE_CLIENT_ID`, `WAI_GOOGLE_CLIENT_SECRET` | — | Connexion Google |
+| `WAI_SMTP_HOST`, `WAI_SMTP_PORT` | —, 587 | Serveur d'envoi des codes (465 : TLS direct, sinon STARTTLS) |
+| `WAI_SMTP_USER`, `WAI_SMTP_PASSWORD`, `WAI_SMTP_FROM` | — | Identifiants et adresse d'expéditeur |
 | `WAI_DEFAULT_RATE_PER_MINUTE` | 20 | Messages envoyés max. par minute et par numéro |
 | `WAI_EVENT_RETENTION_DAYS` | 30 | Durée de conservation des événements |
 | `WAI_PAIR_TOKEN_TTL_MINUTES` | 30 | Validité des liens d'appairage |
@@ -147,6 +164,14 @@ internal/app          règles métier : comptes, clés, droits (read/send/manage
 internal/httpapi      REST, MCP, page d'appairage, dashboard (fichiers embarqués)
 internal/db           schéma Postgres et requêtes (whatsmeow stocke ses sessions dans la même base)
 ```
+
+## Tests
+
+```bash
+WAI_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable' go test -p 1 ./...
+```
+
+Utilisez une base jetable : les tests effacent les comptes.
 
 ## Limites connues
 

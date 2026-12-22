@@ -156,6 +156,11 @@ func (m *Manager) onMessage(ctx context.Context, s *Session, evt *waEvents.Messa
 	if c == nil {
 		return // internal or unsupported message (key distribution, app state, etc.)
 	}
+	if m.Intercept != nil && !info.IsFromMe && !info.IsGroup && senderPhone != nil && c.text != nil {
+		if m.Intercept(ctx, Incoming{NumberID: s.NumberID, Phone: *senderPhone, Name: info.PushName, Text: *c.text}) {
+			return
+		}
+	}
 	raw, _ := proto.Marshal(msg)
 	senderStr := sender.String()
 	dbm := &db.Message{

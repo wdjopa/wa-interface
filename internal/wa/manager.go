@@ -50,8 +50,20 @@ type Manager struct {
 	maxMedia   int64
 	recipients sync.Map // numberID|digits -> cachedRecipient
 
+	// Intercept, when set before Start, sees every incoming direct text message first.
+	// Returning true consumes it: it is neither stored nor published. It must not block.
+	Intercept func(ctx context.Context, in Incoming) bool
+
 	mu       sync.RWMutex
 	sessions map[string]*Session
+}
+
+// Incoming is a direct (non-group) text message received by a number.
+type Incoming struct {
+	NumberID string
+	Phone    string // sender's phone number, digits only
+	Name     string
+	Text     string
 }
 
 type Session struct {
